@@ -1,0 +1,6 @@
+spherogram==2.4.1
+networkx==3.6.1
+decorator==5.3.1
+packaging==26.2
+snappy_manifolds==1.4
+knot_floer_homology==1.2.2

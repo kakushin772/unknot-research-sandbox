@@ -1,0 +1,38 @@
+{
+  "protocol": "free-mode/1",
+  "example": 3,
+  "seed": 22,
+  "redraw": true,
+  "walk": {
+    "steps": 32,
+    "min_crossings": 0,
+    "max_crossings": 24,
+    "attempts": 16,
+    "weights": {
+      "R1+": 2,
+      "R1-": 3,
+      "R2+": 4,
+      "R2-": 4,
+      "R3": 6
+    }
+  },
+  "actions": [
+    {
+      "op": "swap",
+      "id": 0
+    },
+    {
+      "op": "drag",
+      "body": 5,
+      "delta": [
+        0.8,
+        0.25
+      ],
+      "ticks": 20
+    },
+    {
+      "op": "wait",
+      "ticks": 30
+    }
+  ]
+}

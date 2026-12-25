@@ -1,0 +1,30 @@
+{
+  "protocol": "free-mode/1",
+  "example": 3,
+  "seed": 22,
+  "redraw": false,
+  "rest": 0,
+  "actions": [
+    {
+      "op": "swap",
+      "id": 0
+    },
+    {
+      "op": "drag",
+      "body": 5,
+      "delta": [
+        1,
+        0
+      ],
+      "ticks": 20
+    },
+    {
+      "op": "wait",
+      "ticks": 30
+    },
+    {
+      "op": "swap",
+      "id": 999
+    }
+  ]
+}

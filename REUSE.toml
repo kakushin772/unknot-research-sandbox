@@ -1,0 +1,12 @@
+version = 1
+
+[[annotations]]
+path = [
+    ".gitattributes", ".gitignore", "README.md", "METHOD.md", "ACCEPTANCE.md",
+    "AUDIT.md", "REUSE.toml", "Play Free Mode Sandbox.cmd", "project.godot",
+    "requirements.txt", "*.gd", "*.tscn", "*.gdshader", "*.json", "*.py",
+    "router/*.py"
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Unknot Research Sandbox contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"

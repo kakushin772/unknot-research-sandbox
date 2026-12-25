@@ -1,0 +1,22 @@
+config_version=5
+
+[application]
+config/name="Free Mode"
+config/features=PackedStringArray("4.3", "GL Compatibility")
+run/main_scene="res://board.tscn"
+
+[display]
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/mode="viewport"
+window/stretch/aspect="keep"
+
+[physics]
+3d/physics_engine="JoltPhysics3D"
+3d/default_gravity_vector=Vector3(0, 0, -1)
+3d/default_gravity=14.0
+jolt_3d/solver/position_iterations=20
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+environment/defaults/default_clear_color=Color(0.055,0.094,0.125,1)

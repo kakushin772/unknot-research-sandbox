@@ -1,0 +1,198 @@
+# Reproducible trials · free-mode/1
+
+## Study design
+
+Use one configuration per episode. The public interface accepts an
+ordered list of actions of any length from zero to 64. To inspect a state
+before choosing the next action, replay the prefix and read the last
+snapshot. No policy, planner, learning algorithm or model is required.
+For paired comparisons hold the input PD, seed, redraw flag, action
+budget, rest interval and runtime fixed. Report rejected attempts and
+verification failures alongside successes. Do not pool failed layouts
+with unsolved episodes.
+
+Edit a copy of [example.json](example.json). The launcher rejects unknown
+fields, duplicate keys, malformed actions and out-of-range values before
+starting an experiment. PD geometry is validated in the game.
+
+| Config field | Meaning |
+| --- | --- |
+| `protocol` | Literal `free-mode/1` |
+| `example` or `pd` | Choose an example (3, 5, 10, 13, 16 through 64) or a string containing a JSON PD or PD[X[…]] |
+| `seed` | Required unsigned 32-bit integer. Used only when redraw is true |
+| `redraw` | Optional boolean, default false. Apply a certified Spherogram walk to the source |
+| `walk` | Optional settings object, allowed only with redraw enabled |
+| `rest` | Extra physics ticks after each accepted action, 0–180, default 0 |
+| `actions` | Ordered array. Zero actions records the settled initial state |
+
+| Action | Execution |
+| --- | --- |
+| `{"op":"swap","id":0}` | Right-click the current projection of that zero-based crossing ID |
+| `{"op":"drag","body":5,"delta":[1,0],"ticks":20}` | Pick the visible body center, move the cursor linearly by the given world displacement, then release |
+| `{"op":"wait","ticks":30}` | Advance the real solver without input |
+
+Durations range from 1 to 300 ticks. Each displacement component is
+bounded by ±50. Positive x is right and positive y is down. A drag must
+stay inside the play area. An unavailable ID, hidden body, missed click,
+ambiguous crossing or failed physical transaction is a rejected attempt.
+A request never directly sets a solved state or increments the Swap count.
+
+## Reidemeister walks
+
+[walk.json](walk.json) gives a full example. A walk accepts exactly the
+requested number of steps or fails. The default draws four steps. Shorter
+paths never silently replace a longer request.
+
+| Field | Default | Constraint |
+| --- | ---: | --- |
+| `steps` | 4 | 1–32 accepted moves |
+| `min_crossings` | 0 | 0–64, including the source |
+| `max_crossings` | 64 | 1–64, including all intermediates |
+| `attempts` | 16 | 1–48 total path attempts from the source with one seeded RNG stream |
+| `weights` | mixed | A nonempty subset of the five keys below with finite weights 0–10000 and at least one positive weight |
+
+Default weights are `{"R1+":2,"R1-":3,"R2+":4,"R2-":4,"R3":6}`.
+An explicit weights object replaces the defaults. Missing or zero weights
+disable that family. For example `{"steps":1,"weights":{"R2-":1}}`
+requires a single removable bigon. R3 is its own inverse on the matching
+triangle. The new triangle may have different port and row indices.
+A second random R3 may choose another location.
+
+Each step enumerates Spherogram 2.4.1 strand handles, faces or ordered
+triangles, sorts sites by row and port, chooses an available family by
+weight, then shuffles its sites with a local seed. Above 24 rows,
+R2+ shuffles eligible faces first, then visits ordered endpoint pairs
+within each face in a lazy random permutation. This reduces the bias
+toward a single large face. For ceilings above 24 the generator prunes
+row counts that cannot satisfy the requested weights, bounds and
+remaining number of moves. An explicit cap of 24 retains the earlier
+small-diagram sampling policy. The worker calls
+`reverse_type_I`, `reverse_type_II`, `reidemeister_I`,
+`reidemeister_I_and_II` or `reidemeister_III` directly on a fresh copy.
+If a simplifying primitive removes a different row or performs an RI
+instead of RII the candidate is discarded. Temporary degree-two strands
+supply handles on a crossing-free circle, or subdivide the exterior loops
+of a two-crossing bigon. They add no crossings. `[]` denotes exactly one
+circle. Empty links and multiple components are outside this protocol.
+
+The walk excludes repeated signed signatures along a path. A dead end
+restarts from the source. Only the final PD needs to fit the physical
+layout. Intermediate steps are topological records, not solver frames.
+After routing, the game checks the live projection and rejects an unsafe
+initial state. It never runs a solver-assisted simplification to force a fit.
+A high lower bound, tight cap or restricted weights can make a path
+impossible. For example the alternating 64-row fixture is already at the
+limit and has no distinct admissible move. The generator neither enumerates
+all diagrams nor samples uniformly.
+
+### Independent proof of each step
+
+`certificate` contains the move, resulting PD and `survivors` for each
+step. The latter maps each old row to its new zero-based row or null if
+removed. `router/certificate.py` has no imports. It reconstructs a single
+closed component, planar faces and a signed traversal on each side.
+It checks the exact local change and every unaffected visit, allowing a
+cyclic start or reversal of the entire component.
+
+- R1 requires a monogon and both visits to the same crossing.
+- R2 requires a bigon with opposite crossing signs. One arc passes over
+  at both crossings and the other passes under at both.
+- R3 requires a triangular face with a consistent top, middle and bottom,
+  a corresponding triangle after the move and exactly three exchanged
+  adjacent pairs. Crossing signs and over/under visits are preserved.
+
+The verifier checks insertions by the inverse deletion criterion. It runs
+during generation and again on the saved path, independently of the
+Spherogram generator. A chain of these local moves is the evidence of
+knot equivalence. Swaps after the walk are game actions and may change the
+knot. See also [Ganzell et al., Reidemeister Moves in Gauss Diagrams](https://arxiv.org/abs/2005.12957)
+for the signed traversal perspective.
+
+Run `python -B router/survey.py` from the repository root to measure
+pre-solver diversity for seeds 0 through 31. Add `--large` for the
+larger grid defined in [ACCEPTANCE.md](ACCEPTANCE.md). Each case is generated
+twice. Repeat the command in another process and compare the printed
+SHA-256 summaries, which cover complete accepted results in seed order. The signed key removes cyclic
+start, traversal direction, crossing names and arc labels. It retains visit
+order, depth and relative crossing rotation. This counts distinct diagram
+signatures within a single knot type, not distinct knots. It does not
+measure coverage of all equivalent diagrams. Record repeated signatures
+when weighting a sample by seed, or deduplicate explicitly and report
+that decision.
+
+## Initial conditions and observations
+
+The game builds a closed ring of radius-0.75 spheres with continuous
+collision detection, damping 2, Jolt pin joints and gravity 14 toward
+negative z. It runs at 60 Hz. The body budgets for 0–10, 11–15, 16–24 and
+25–64 crossings are 146, 320, 480 and 1280. Routing checks spacing, clearance,
+orientation and height. The large two-lap projection uses a compact
+annular curve. Large graphs with a usable perimeter can also use an
+outer-face layout. Orthogonal routing remains a fallback. Every route
+must pass the same checks before being sent to the solver. The game checks the signed
+projection after 90 startup ticks.
+`anchors[row]` holds the original under and over body indices.
+`row_ids[row]` maps the final PD row to its persistent crossing ID.
+`next_id` is the first unused ID. Deleted IDs are never recycled on that
+path. Reimport creates new IDs starting at zero. Arc labels may change.
+`attempt` records the successful proposal number or zero without a walk. During play
+IDs follow material coordinates around the ring, including the seam.
+A vanished projection loses its ID. Newly detected crossings receive
+increasing IDs. Treat ID continuity across a singular projection or rapid
+motion as a local geometric estimate. Ambiguous matches can reject a step.
+
+`.godot/run.json` contains schema, normalized config, Python and package
+versions, source fingerprint, engine, physics backend, tick rate, source
+and resulting PDs, moves, anchors, initial state, steps and metrics.
+Each state gives ordered centers `[x,y,z]` with z toward the viewer, live
+crossings, swaps, clear ticks, guard rejections and pixels per unit.
+`available.drag` lists center-pickable bodies, `available.swap` lists
+on-screen IDs and `available.wait` permits waiting. Candidates can still
+fail physical checks. At the initial fit, the screen origin for world (0,0) is (830,360) at
+1280×720. For a crossing, `a<b` are fractional body indices, `gap` is
+height at a minus height at b, and `turn` is the sign of the projected
+edge determinant. Positive gap means a lies above b. The sign of
+`gap * turn` survives exchanging a and b across the seam.
+
+## Outcomes and limits
+
+Each step records its action, actual success, reason, elapsed physics
+ticks and observed final state. Drag and Swap include 48 solver ticks
+after release or height exchange on success. Steps count all attempts.
+Swaps count confirmed exchanges. `completed` means no projected crossing
+for at least the last 30 consecutive unheld ticks. This operational measure
+does not classify the knot. `simulation_s` uses action ticks divided by
+60. `wall_ms` times the action loop only, excluding initial routing and
+startup. Fixed-speed replay timing cannot establish interactive FPS.
+`--benchmark` renders at 1280×720 with the current display's VSync.
+It samples each example for three seconds idle and three seconds while
+dragging the outer strand through a vertical sinusoid of amplitude 18 px.
+Each interval reports average FPS and the nearest-rank 95th percentile
+frame time. Routing, warmup and final settling are excluded. It checks
+actual displacement, release, settling and guard rejections.
+
+For each changed physics sample the sweep check seeks a separating axis for each
+potentially overlapping pair of nonadjacent links over the entire linear
+interpolation. Its XY bounds also filter projected intersection pairs.
+The sum of two material coordinates modulo the ring length indexes
+candidate crossing matches. Neighboring buckets include both endpoints
+of any valid correspondence, even at the seam. The exact direction,
+distance and height checks still decide the result. Adjacent links must avoid collapse or folding back.
+A Swap alone may change heights discontinuously. XY stays fixed and
+exactly the selected depth order must reverse immediately and remain
+reversed through settling. A failed transaction restores body transforms,
+velocities, sleep flags and crossing metadata. The checks can reject near
+misses. They cover sampled centerlines and their linear interpolation.
+They cannot certify hidden Jolt substeps, tube surfaces or arbitrary
+motions mathematically. Solver caches are not serialized.
+
+The separate Python observer reconstructs intersections from centers,
+checks PD visitation, signs, target locality, budgets and outcome counts.
+Action-boundary snapshots alone cannot prove intermediate motion or dwell
+time. Replay regenerates the trial through the viewport, checks versions
+and compares each boundary, including signed IDs, actions, candidate sets
+and tick counts. Maximum permitted center drift is 0.02 world units.
+Wall time is excluded. Inspect `.godot/replay.json` on success. No
+bit-identical or cross-platform physics guarantee is made. A failed
+verification invalidates the trial for comparisons. Only use outputs
+from the most recent successful command.
