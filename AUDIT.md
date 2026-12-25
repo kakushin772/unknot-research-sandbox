@@ -1,11 +1,11 @@
 # Distribution review
 
-R8 · 25 December 2026
+v1.0.0 · 25 December 2026
 
-R8 distributes standalone source, documentation and synthetic examples.
+This release distributes standalone source, documentation and synthetic examples.
 The new Gameplay controls adapt the developer's 1.2.1 Stable behavior.
 The [reference comparison](STABLE_SOURCE.md) describes the implementation
-and its limits. R8 also adds physics presets, parameter editing, render
+and its limits. It also adds physics presets, parameter editing, render
 timing in recordings and independent motion tests. The external pins
 and third-party notices are unchanged from R5.
 

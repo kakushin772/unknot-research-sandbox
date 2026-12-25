@@ -1,11 +1,11 @@
-# Unknot Research Sandbox · R8
+# Unknot Research Sandbox · v1.0.0
 
 Import a planar diagram (PD), drag a closed rope and swap a crossing.
 Use a seed to generate another diagram of the same knot with Spherogram.
 Record a session, inspect it frame by frame or rerun the inputs in a fresh
 Godot Jolt simulation. A deliberate Swap can change the knot type.
 
-**R8 starts in Gameplay.** Choose **To Research** on the board for
+**Gameplay is the default.** Choose **To Research** on the board for
 strict protection. Both presets support PD import, seeded walks, local
 experiments, recording and export.
 
@@ -168,7 +168,7 @@ capture the desktop, microphone or camera. No model or network is involved.
 
 Use [gameplay.json](gameplay.json) for Gameplay or
 [example.json](example.json) for Research. Both request the same actions.
-Set `physics_mode` explicitly in your JSON. R8 defaults to Gameplay if
+Set `physics_mode` explicitly in your JSON. The launcher uses Gameplay if
 the field is missing. The walk examples explicitly use Research.
 
 ```powershell

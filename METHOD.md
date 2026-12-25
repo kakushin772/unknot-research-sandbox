@@ -8,7 +8,7 @@ before choosing the next action, replay the prefix and read the last
 snapshot. No policy, planner, learning algorithm or model is required.
 Treat the runtime source hash, physics mode, revision and complete
 parameter fingerprint as part of the experimental condition. Group
-results by those values. Separate R8 trials from R5, R6 and R7 trials.
+results by those values. Separate v1.0.0 trials from R5, R6 and R7 trials.
 For paired comparisons hold the input PD, seed, redraw flag, action
 budget, rest interval and runtime fixed. Report rejected attempts and
 verification failures alongside successes. Do not pool failed layouts
@@ -296,7 +296,7 @@ no elapsed ticks.
 - `meta.sha256` contains the SHA-256 of the exact manifest bytes.
   `events.jsonl` stores in-game presses, pointer moves while dragging,
   releases, label toggles, experiment requests and results in sequence.
-  R8 Gameplay adds one `release_delta` per active render update. The
+  Gameplay in v1.0.0 adds one `release_delta` per active render update. The
   `dt64` field contains eight little-endian bytes as 16 hex characters.
   In Python recover seconds with
   `struct.unpack("<d", bytes.fromhex(event["dt64"]))[0]`. Keep all

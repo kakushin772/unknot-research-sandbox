@@ -1,4 +1,4 @@
-# R8 acceptance report
+# v1.0.0 acceptance report
 
 25 December 2026 JST · Windows x64 · Godot 4.3 Mono 77dcf97d8 · Jolt
 0.13.0-stable · Python 3.12.14. All scenes, inputs and
@@ -25,8 +25,7 @@ installed Python dependencies, Godot and the verified Jolt archive.
 | Automated checks | 72 unit tests and 23 motion-detector checks passed. |
 
 The clean check repeated part of the validation below on the same runtime
-source. Counts in the two sections are reported separately. The R8
-controls also passed a manual playtest. No player data is distributed.
+source. Counts in the two sections are reported separately. The controls also passed a manual playtest. No player data is distributed.
 
 ## Controller comparison
 
@@ -97,12 +96,12 @@ within hidden solver substeps.
   discontinuities with zero restoration error. Default Gameplay did
   not rewind either fault. Injected faults were excluded from the motion
   audit.
-- For `example.json`, the R7 and R8 Research runs had byte-identical
+- For `example.json`, the R7 and v1.0.0 Research runs had byte-identical
   frame and event streams, all 147 samples, action outcomes and metrics.
   The Research preset fingerprint stayed
   `e75d7cef4aa2c41ec2c52c814359c21d85d8c9e6c6a01434face1704aed1b879`.
   The Gameplay example changed from 86 to 87 samples with render timing.
-  Both synthetic R7 clips passed inspection and export in R8. R8 refused
+  Both synthetic R7 clips passed inspection and export in v1.0.0. The launcher refused
   a rerun under a different release clock or runtime.
 - The native playback review passed in each mode with 15 clips and seven
   full reruns per mode. All 14 had zero maximum center error. Scrubbing
