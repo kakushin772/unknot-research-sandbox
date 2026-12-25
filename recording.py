@@ -7,6 +7,7 @@ import argparse
 import csv
 from datetime import datetime
 from hashlib import sha256
+from itertools import zip_longest
 import json
 from math import dist, isfinite
 from pathlib import Path
@@ -17,15 +18,21 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import observer
+import profiles
 from protocol import POSITION_LIMIT, require
 from router.certificate import _diagram, verify_step
 
 ROOT = Path(__file__).resolve().parent / "recordings"
+R7_SOURCE = "274ee4902715250846e41ed68c80b5aa6b9956cad50062acd5ef7dd78c7e45d9"
+R6_SOURCE = "248a12de65ad635bbb41fe35f27378a55d10185a5c9e95f91273f34355e5e1bd"
+R5_SOURCE = "f8543e88f259f850d532ed792790361c0dfd090875df7086fd8f0714b3a246da"
+LEGACY_SOURCES = {R5_SOURCE: "R5", R6_SOURCE: "R6", R7_SOURCE: "R7"}
 MIB = 1 << 20
 MAX_DATA = 254 * MIB - 65  # reserve two MiB for metadata and its digest
 HEADER = Struct("<IiIIII3dII")
 POINT = Struct("<3f")
 HIT = Struct("<7d")
+RELEASE_DELTA = Struct("<d")
 FIELDS = ("id", "a", "b", "gap", "turn", "x", "y")
 COLUMNS = ("frame", "time_s", "held", "swaps", "clear_ticks", "guard_rejections",
            "hit_count", "ppm", "focus_x", "focus_y", "swapping", "show_ids")
@@ -112,6 +119,44 @@ def _topology(m):
     require(source == pd and m["moves"] == [s["move"] for s in history], "Wrong walk endpoint.")
 
 
+def _check_physics(m):
+    # Never supply today's research parameters for an unversioned R5 clip.
+    source = m["runtime"].get("source_sha256")
+    version = LEGACY_SOURCES.get(source, "")
+    legacy, config = bool(version), m["config"]
+    validation = "strict"
+    if version == "R5":
+        require(not any(k in m for k in ("physics_profile", "physics_mode", "physics_fingerprint",
+                                          "physics_custom", "physics_overrides"))
+                and (config is None or not {"physics_mode", "physics_overrides"}.intersection(config)),
+                "Mixed R5 and current metadata.")
+        mode, fingerprint, changes = "research", R5_SOURCE, {}
+    else:
+        preset = m.get("physics_profile")
+        require(isinstance(preset, dict), "Missing physics profile.")
+        mode = preset.get("mode")
+        # Early R6 tapes predate the custom flag. Only exact presets qualify.
+        if "custom" not in preset:
+            preset = dict(preset, custom=False)
+            m["physics_profile"] = preset
+        changes = profiles.overrides(preset, legacy_version=version)
+        validation = profiles.validation_level(preset)
+        fingerprint = preset["sha256"]
+        require(m.get("physics_mode", mode) == mode and m.get("physics_fingerprint", fingerprint) == fingerprint
+                and m.get("physics_custom", bool(changes)) is bool(changes)
+                and profiles.same(m.get("physics_overrides", changes), changes),
+                "Inconsistent physics identity.")
+        if m["source"] == "agent" or config is not None:
+            require(isinstance(config, dict), "Missing agent configuration.")
+            profiles.validate_config(preset, config, legacy_version=version)
+    require(m.get("legacy", legacy) is legacy and m.get("legacy_version", version) == version,
+            "Incorrect legacy version.")
+    require(m.get("validation", validation) == validation, "Incorrect validation level.")
+    m.update(physics_mode=mode, physics_fingerprint=fingerprint, legacy=legacy,
+             legacy_version=version, validation=validation,
+             physics_custom=bool(changes), physics_overrides=changes)
+
+
 def _check_metadata(m, key):
     require(m["schema"] == "knot-tape/1" and m["id"] == key
             and m["source"] in ("player", "agent") and m["hz"] == 60, "Unknown recording.")
@@ -126,7 +171,8 @@ def _check_metadata(m, key):
             and isinstance(m["runtime"], dict), "Missing runtime information.")
     require(type(m.get("initial", False)) is bool, "Invalid starting pose flag.")
     if m.get("config_json"):
-        require(_json(m["config_json"].encode("utf8")) == m["config"], "Configuration mismatch.")
+        require(profiles.same(_json(m["config_json"].encode("utf8")), m["config"]), "Configuration mismatch.")
+    _check_physics(m)
     hashes = m["sha256"]
     require(set(hashes) == {"frames.bin", "events.jsonl"} and
             all(re.fullmatch("[0-9a-f]{64}", h) for h in hashes.values()), "Invalid digests.")
@@ -163,7 +209,9 @@ def metadata(key):
 
 def _summary(m):
     data = {k: m[k] for k in ("id", "source", "created_utc", "hz", "body_count",
-                              "frame_count", "event_count", "seed", "metrics")}
+                              "frame_count", "event_count", "seed", "metrics",
+                              "physics_mode", "physics_fingerprint", "legacy",
+                              "physics_custom", "physics_overrides", "legacy_version", "validation")}
     return dict(data, actions_count=len(m["actions"]), swaps=m["metrics"]["swaps"])
 
 
@@ -183,6 +231,8 @@ def catalog():
 def _events(m):
     digest = sha256()
     count = last = results = 0
+    # Continuations can begin partway through an existing release.
+    released = not m.get("initial", False) or m.get("end_reason") == "segment"
     with _file(m["id"], "events.jsonl", 16*MIB).open("rb") as file:
         while line := file.readline(MIB+2):
             require(len(line) <= MIB and line.endswith(b"\n"), "Oversized or truncated event.")
@@ -198,6 +248,15 @@ def _events(m):
                 results += 1
             if event["kind"] == "input":
                 require(all(_finite(event[k]) for k in ("x", "y") if k in event), "Invalid cursor.")
+                if event.get("op") == "release":
+                    released = True
+            elif event["kind"] == "release_delta":
+                require(not m["legacy"] and m["physics_mode"] == "gameplay" and released,
+                        "Unexpected release_delta event.")
+                raw = event.get("dt64")
+                require(type(raw) is str and re.fullmatch("[0-9a-f]{16}", raw), "Invalid dt64 encoding.")
+                delta, = RELEASE_DELTA.unpack(bytes.fromhex(raw))
+                require(0 < delta <= 1, "Invalid release_delta duration.")
             last = event["frame"]
             count += 1
             yield event
@@ -212,8 +271,17 @@ def read_events(key):
 
 def _geometry(f, m):
     points, hits = f["bodies"], f["crossings"]
-    require(all(all(isfinite(v) for v in p) and 0 < dist(points[i-1], p)
-                and (f["swapping"] or dist(points[i-1], p) < 1.65 + observer.EPS)
+    initial = f["frame"] == 0 and m.get("initial") is True
+    strict = initial or m["validation"] == "strict"
+    if m["legacy_version"] == "R5":
+        limit, gap = (float("inf") if f["swapping"] else 1.65), 0.25
+    else:
+        params = m["physics_profile"]["parameters"]
+        limit, gap = params["guard_max_link"], params["guard_gap"]
+        if f["swapping"] and m["physics_mode"] == "gameplay":
+            limit = params["swap_hold_z"] + params["radius"]
+    require(all(all(isfinite(v) for v in p) and
+                (not strict or 0 < dist(points[i-1], p) < limit + observer.EPS)
                 for i, p in enumerate(points)), "Invalid body position or link.")
     measured = sorted(observer._project(points))
     require(len(measured) == len(hits) and (not hits or not f["clear_ticks"]),
@@ -222,12 +290,12 @@ def _geometry(f, m):
     for h, claim in zip(measured, sorted(hits, key=lambda c: (c["a"], c["b"]))):
         require(claim["id"] not in by_id and h.turn == claim["turn"]
                 and 0 <= claim["a"] < claim["b"] < len(points)
-                and abs(h.gap) >= 0.25-observer.EPS
+                and (not strict or abs(h.gap) >= gap-observer.EPS)
                 and all(abs(a-b) <= observer.EPS for a, b in zip(
                     (h.a, h.b, h.gap, *h.xy), (claim[k] for k in ("a", "b", "gap", "x", "y")))),
                 "Crossing disagrees with geometry.")
         by_id[claim["id"]] = h
-    if f["frame"] == 0 and m.get("initial") is True:
+    if initial:
         require(set(by_id) == set(m["row_ids"]), "Initial IDs disagree.")
         observer._initial(m["pd"], m["anchors"],
                           {i: by_id[k] for i, k in enumerate(m["row_ids"])}, len(points))
@@ -271,8 +339,16 @@ def _frames(m, check_geometry=True):
             yield f
         require(not file.read(1) and digest.hexdigest() == m["sha256"]["frames.bin"],
                 "Frame length or checksum mismatch.")
+    threshold = 30
+    if m["physics_mode"] == "gameplay":
+        params = m["physics_profile"]["parameters"]
+        threshold = params["clear_ticks"]
+        ground = params["clear_center_z"]
+        if clear >= threshold:
+            require(all(abs(p[2] - ground) <= params["clear_tolerance"] for p in f["bodies"]),
+                    "Gameplay completion claimed above the floor.")
     require(m["metrics"]["swaps"] == swaps-start_swaps
-            and m["metrics"]["completed"] == (clear >= 30 and not count), "Incorrect final metrics.")
+            and m["metrics"]["completed"] == (clear >= threshold and not count), "Incorrect final metrics.")
 
 
 def _validated(key):
@@ -289,15 +365,27 @@ def verify(key):
     return _summary(m)
 
 
+def _timing(m):
+    """Stream input and release timing in file order while validating all events."""
+    for event in _events(m):
+        if event["kind"] == "release_delta":
+            yield event["frame"], event["kind"], event["dt64"]
+        elif m["physics_mode"] == "gameplay" and event["kind"] == "input":
+            yield event["frame"], event["kind"], event.get("op")
+
+
 def compare(left_id, right_id):
-    """Compare actual physics ticks, ignoring source, wall clock and presentation."""
-    left, right = _validated(left_id), _validated(right_id)
-    fields = ["hz", "engine", "runtime", "source", "physics", "body_count", "frame_count", "pd", "row_ids", "anchors",
+    """Compare physics ticks and release timing independently of presentation."""
+    left, right = metadata(left_id), metadata(right_id)
+    require(not left["legacy"] and not right["legacy"], "R5, R6 and R7 recordings cannot verify a current rerun.")
+    fields = ["physics_mode", "physics_fingerprint", "physics_profile", "hz", "engine", "runtime", "source", "physics", "body_count", "frame_count", "pd", "row_ids", "anchors",
               "next_id", "actions", "metrics"]
     if left["source"] == "agent":
         fields.extend(("seed", "source_pd", "moves", "certificate", "config"))
     for name in fields:
         require(left[name] == right[name], f"Different {name}.")
+    for a, b in zip_longest(_timing(left), _timing(right)):
+        require(a == b, "Different input or release_delta timing.")
     worst = 0.0
     for a, b in zip(_frames(left), _frames(right), strict=True):
         i = a["frame"]
@@ -361,7 +449,9 @@ def export(key):
     with create("trajectory.jsonl") as timeline, create("frames.csv") as ff, \
             create("bodies.csv") as bf, create("crossings.csv") as cf:
         frames, bodies, hits = map(csv.writer, (ff, bf, cf))
-        frames.writerow(COLUMNS)
+        identity = {k: m[k] for k in ("physics_mode", "physics_fingerprint", "physics_custom",
+                                      "legacy_version", "validation")}
+        frames.writerow((*COLUMNS, *identity))
         bodies.writerow(("frame", "body", "x", "y", "z"))
         hits.writerow(("frame", *FIELDS))
         cells = 0
@@ -371,13 +461,14 @@ def export(key):
             if cells >= 16384:
                 _space()
                 cells = 0
+            f.update(identity)
             timeline.write(_encode(f) + "\n")
-            frames.writerow(f[k] for k in COLUMNS)
+            frames.writerow([f[k] for k in COLUMNS] + list(identity.values()))
             bodies.writerows((i, j, *point) for j, point in enumerate(f["bodies"]))
             hits.writerows((i, *(h[k] for k in FIELDS)) for h in f["crossings"])
     with create("events.csv") as ef, create("events.jsonl") as raw:
         events = csv.writer(ef)
-        names = ("frame", "kind", "op", "ok", "reason", "x", "y")
+        names = ("frame", "kind", "op", "ok", "reason", "x", "y", "dt64")
         events.writerow((*names, "payload_json"))
         pending = 0
         for event in _events(m):

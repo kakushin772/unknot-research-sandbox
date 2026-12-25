@@ -1,4 +1,5 @@
 {
+  "physics_mode": "research",
   "protocol": "free-mode/1",
   "example": 23,
   "seed": 3,

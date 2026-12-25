@@ -1,5 +1,6 @@
 extends Node3D
 
+const GameplayRope = preload("res://gameplay_rope.gd")
 const Rope = preload("res://rope.gd")
 const Diagram = preload("res://projection.gd")
 const CENTER := Vector2(830,360)
@@ -9,11 +10,20 @@ const MINT := Color("#74ebc9")
 
 const DRIVER_DEVICE := 8501
 var automatic := false
+var physics_profile := {}
+var gameplay := false
+var switch_test := false
+var switch_mode: Button
+var advanced: Button
+var physics_panel
+var failed_start := {}
+var transfer := {}
 var recorder = preload("res://recorder.gd").new()
 var theater
 var library_button: Button
 var save_button: Button
 var replay_header := {}
+var regrab := Vector2.INF
 var startup_world: World3D
 var camera := Camera3D.new()
 var rope
@@ -49,9 +59,29 @@ func _ready() -> void:
 		printerr("Use Play Free Mode Sandbox.cmd with Godot 4.3 and Jolt.")
 		get_tree().quit(2)
 		return
+	var presets = JSON.parse_string(OS.get_environment("KNOT_PROFILES"))
+	var choice := OS.get_environment("KNOT_MODE")
+	if not presets is Dictionary or not presets.has(choice):
+		printerr("Unknown physics preset. Use the launcher.")
+		get_tree().quit(2)
+		return
+	physics_profile = presets[choice]
+	gameplay = choice == "gameplay"
+	var settings: Dictionary = physics_profile.parameters
+	if Engine.physics_ticks_per_second != int(settings.hz) or Engine.max_physics_steps_per_frame != int(settings.max_physics_steps) or ProjectSettings.get_setting("physics/3d/run_on_separate_thread") != settings.threaded or not is_equal_approx(float(ProjectSettings.get_setting("physics/3d/default_gravity")),settings.gravity) or not is_equal_approx(float(ProjectSettings.get_setting("physics/jolt_3d/solver/position_correction")),settings.position_correction):
+		printerr("Engine physics preset did not load.")
+		get_tree().quit(2)
+		return
+	for key in ["velocity_iterations","position_iterations"]:
+		if int(ProjectSettings.get_setting("physics/jolt_3d/solver/"+key,-1)) != int(settings["world_"+key]):
+			printerr("Jolt solver iterations did not load.")
+			get_tree().quit(2)
+			return
+	print("PRESET ",choice," ",physics_profile.sha256," hz=",Engine.physics_ticks_per_second," correction=",settings.position_correction," gravity=",settings.gravity," threaded=",settings.threaded)
+	switch_test = args.has("--switch-check")
 	automatic = args.size() > 1 and not args.has("--watch")
 	var mode := ""
-	if not automatic or args.has("--record-check") or args.has("--resimulate") or args.has("--benchmark"): mode = "player"
+	if not automatic or switch_test or args.has("--record-check") or args.has("--resimulate") or args.has("--benchmark") or args.has("--drag-check") or args.has("--release-check"): mode = "player"
 	if args.has("--experiment") and OS.get_environment("KNOT_ARCHIVE") == "1": mode = "agent"
 	recorder.setup(self,mode)
 	python = args[0]
@@ -64,15 +94,26 @@ func _ready() -> void:
 	var slab := BoxShape3D.new()
 	slab.size = Vector3(240,240,1)
 	collider.shape = slab
+	floor_body.collision_layer = int(settings.floor_layer)
+	floor_body.collision_mask = int(settings.floor_mask)
 	floor_body.add_child(collider)
 	floor_body.position.z = -0.5
 	add_child(floor_body)
 	ui()
+	physics_panel = preload("res://physics_panel.gd").new()
+	add_child(physics_panel)
+	physics_panel.setup(self)
 	theater = preload("res://theater.gd").new()
 	add_child(theater)
 	theater.setup(self)
 	theater.closed.connect(after_library)
-	if args.has("--record-check") or args.has("--resimulate"):
+	if args.has("--release-check"):
+		await get_tree().process_frame
+		await load("res://release_check.gd").new().run(self)
+	elif args.has("--drag-check"):
+		await get_tree().process_frame
+		await load("res://check.gd").new().drag_review(self)
+	elif args.has("--record-check") or args.has("--resimulate"):
 		await get_tree().process_frame
 		var check = load("res://record_check.gd").new()
 		if args.has("--record-check"): await check.run(self)
@@ -91,10 +132,61 @@ func _ready() -> void:
 		await suite.run(self,args.has("--check-window"))
 	else:
 		if args.has("--watch"): recorder.enabled = false
-		await generate("example",5)
-		if args.has("--watch"):
+		if int(OS.get_environment("KNOT_RETURN")) > 0:
+			var path := OS.get_environment("KNOT_HANDOFF")
+			var data = JSON.parse_string(FileAccess.get_file_as_string(path))
+			DirAccess.remove_absolute(path)
+			if data is Dictionary and data.has("pd"):
+				transfer = data
+				editor.text = JSON.stringify(data.pd,"",true,true)
+				await generate("import")
+				transfer = {}
+			if not last_load_ok:
+				refresh("Could not restore the starting PD. Try a fresh example.")
+		else:
+			await generate("example",5)
+		if switch_test:
+			await load("res://mode_check.gd").new().run(self)
+		elif args.has("--watch"):
 			recorder.enabled = true
 			open_library(OS.get_environment("KNOT_TAPE"))
+
+func change_preset() -> void:
+	restart_as("research" if gameplay else "gameplay",{})
+
+func edit_physics() -> void:
+	if busy or (is_instance_valid(rope) and rope.held >= 0): return
+	editor.release_focus()
+	physics_panel.open_panel()
+
+func apply_parameters(overrides: Dictionary) -> bool:
+	if not restart_as(physics_profile.mode,overrides): return false
+	physics_panel.hide_panel()
+	return true
+
+func restart_as(next_mode: String, overrides: Dictionary) -> bool:
+	if (automatic and not switch_test) or busy or (is_instance_valid(rope) and rope.held >= 0): return false
+	var path := OS.get_environment("KNOT_HANDOFF")
+	var start := layout if not layout.is_empty() else failed_start
+	if path.is_empty() or start.is_empty() or not recorder.finish("mode"): return false
+	var output := FileAccess.open(path,FileAccess.WRITE)
+	if output == null:
+		refresh("Could not save the diagram for the new session.")
+		return false
+	var info := {"physics_overrides":overrides}
+	for key in ["pd","source_pd","next_id","row_ids","walk","seed","attempt","moves","certificate"]:
+		info[key] = start[key]
+	output.store_string(JSON.stringify(info,"",true,true))
+	output.flush()
+	var success := output.get_error() == OK
+	output.close()
+	if not success:
+		refresh("Could not save the diagram for the new session.")
+		return false
+	busy = true
+	refresh("Restarting with the same starting diagram…")
+	get_tree().quit(71 if next_mode == "gameplay" else 72)
+	return true
 
 func style(bg: Color, radius := 8) -> StyleBoxFlat:
 	var box := StyleBoxFlat.new()
@@ -140,9 +232,29 @@ func ui() -> void:
 	overlay.add_child(panel)
 	column.add_theme_constant_override("separation",6)
 	panel.add_child(column)
-	label("K N O T   /   S A N D B O X",13,MINT)
-	label("Free Mode",32)
-	label("Planar diagram   /   examples by crossing count",14)
+	var status := "Research · strict"
+	if gameplay: status = "R6 rollback on" if physics_profile.parameters.guard_rollback else "Stable · rollback off"
+	label("K N O T    /    " + status + ("    /    CUSTOM" if physics_profile.custom else ""),13,MINT)
+	var header := HBoxContainer.new()
+	column.add_child(header)
+	var heading := Label.new()
+	heading.text = "Gameplay" if gameplay else "Research"
+	heading.add_theme_font_size_override("font_size",25)
+	heading.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header.add_child(heading)
+	switch_mode = button(header,"To Research" if gameplay else "To Gameplay",change_preset)
+	switch_mode.custom_minimum_size = Vector2(138,36)
+	switch_mode.tooltip_text = "Save this clip and restart the same starting PD in a fresh solver. Play edits reset."
+	heading.tooltip_text = ("Advanced Physics > Safety controls extra rollback" if gameplay else "R5 strict physics") + " / " + physics_profile.sha256
+	var settings_row := HBoxContainer.new()
+	column.add_child(settings_row)
+	var caption := Label.new()
+	caption.text = "Planar diagram"
+	caption.add_theme_font_size_override("font_size",15)
+	caption.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	settings_row.add_child(caption)
+	advanced = button(settings_row,"Advanced Physics",edit_physics)
+	advanced.custom_minimum_size = Vector2(166,32)
 	editor.placeholder_text = "Paste PD[X[…], …] or JSON"
 	editor.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
 	editor.custom_minimum_size.y = 80
@@ -225,6 +337,7 @@ func save_clip() -> void:
 		refresh("Saved locally. The next move starts a new clip.")
 
 func open_library(key := "") -> void:
+	if physics_panel and physics_panel.visible: return
 	if busy or (is_instance_valid(rope) and rope.held >= 0): return
 	recorder.finish("library")
 	editor.release_focus()
@@ -247,8 +360,31 @@ func new_diagram() -> void:
 		spec.weights = weights
 	generate("redraw",value,spec)
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	markers.queue_redraw()
+	if not gameplay or loading or not is_instance_valid(rope) or not replay_header.is_empty(): return
+	if rope.damping_active(): apply_release_delta(delta)
+	# Stable updates the old release first and then checks the current
+	# selection. Do not interrupt the release for an empty press.
+	if regrab.is_finite():
+		var pos := regrab
+		regrab = Vector2.INF
+		if not rope.swapping and rope.held < 0 and pick(pos) >= 0:
+			rope.interrupt_release()
+			if not busy: start_grab(pos)
+
+func apply_release_delta(delta: float) -> bool:
+	if not gameplay or not rope.damping_active() or not is_finite(delta) or delta <= 0.0 or delta > 1.0:
+		return false
+	if recorder.writer != null:
+		# Store every call in order, including several between two physics
+		# samples. The exact binary64 matters at the end of the Z assist.
+		var bytes := PackedByteArray()
+		bytes.resize(8)
+		bytes.encode_double(0,delta)
+		recorder.note({"kind":"release_delta","dt64":bytes.hex_encode()})
+	rope.render_release(delta)
+	return true
 
 func draw_ids() -> void:
 	if not show_ids.button_pressed or not is_instance_valid(rope): return
@@ -264,6 +400,8 @@ func refresh(text: String) -> void:
 	message.text = text
 	for b in buttons: b.disabled = busy
 	retry.disabled = busy or layout.is_empty()
+	switch_mode.disabled = busy or (automatic and not switch_test) or (layout.is_empty() and failed_start.is_empty())
+	advanced.disabled = switch_mode.disabled
 	redraw.disabled = retry.disabled
 	record_status()
 	seed_edit.editable = not busy
@@ -318,6 +456,19 @@ func generate(action: String, value := 0, settings := {}) -> void:
 		if result.moves.size() > 7: note += " …"
 	result.source_pd = layout.pd if action == "redraw" else result.pd
 	result.walk = settings if action == "redraw" else null
+	if not transfer.is_empty():
+		for row in transfer.pd:
+			for i in row.size(): row[i] = int(row[i])
+		for row in transfer.source_pd:
+			for i in row.size(): row[i] = int(row[i])
+		if transfer.pd != result.pd:
+			busy = false
+			refresh("The transferred PD did not match.")
+			return
+		for key in ["source_pd","walk","seed","moves","certificate"]: result[key] = transfer[key]
+		result.row_ids = transfer.row_ids.map(func(i): return int(i))
+		result.next_id = int(transfer.next_id)
+		result.attempt = int(transfer.attempt)
 	if not replay_header.is_empty():
 		result.row_ids = replay_header.row_ids.map(func(i): return int(i))
 		result.next_id = int(replay_header.next_id)
@@ -339,13 +490,14 @@ func spawn_rope(result: Dictionary, note: String) -> void:
 	var valid := install(result)
 	if valid:
 		var start := Engine.get_physics_frames()
-		for i in int(replay_header.get("warmup",90)): await get_tree().physics_frame
+		for i in int(replay_header.get("warmup",physics_profile.parameters.warmup_ticks)): await get_tree().physics_frame
 		await get_tree().process_frame
 		recorder.warmup = Engine.get_physics_frames()-start
 		valid = rope.violations == 0 and Diagram.matches(layout.pd,rope.hits,rope.bodies.size(),layout.row_ids)
 	if not valid:
 		printerr("Signed check failed rows=",layout.pd.size()," projected=",rope.hits.size()," guard=",rope.violations," ",rope.reason)
 		if old.is_empty():
+			failed_start = result
 			rope.free()
 			layout = {}
 		else:
@@ -355,6 +507,7 @@ func spawn_rope(result: Dictionary, note: String) -> void:
 		note = "Layout failed the signed physics check. Try a different diagram."
 	else:
 		editor.text = JSON.stringify(layout.pd)
+		failed_start = {}
 		last_load_ok = true
 	loading = false
 	busy = false
@@ -362,6 +515,7 @@ func spawn_rope(result: Dictionary, note: String) -> void:
 	refresh(note)
 
 func install(result: Dictionary) -> bool:
+	regrab = Vector2.INF
 	layout = result
 	if is_instance_valid(rope): rope.free()
 	# Reusing a Jolt space after a switch recycles body indices. The same
@@ -372,7 +526,8 @@ func install(result: Dictionary) -> bool:
 	get_viewport().world_3d = World3D.new()
 	camera.make_current()
 	prior_world = null
-	rope = Rope.new()
+	rope = GameplayRope.new() if gameplay else Rope.new()
+	rope.params = physics_profile.parameters
 	add_child(rope)
 	var ok: bool = rope.build(layout.points,layout.anchors,layout.row_ids,layout.next_id)
 	rope.finished.connect(on_finished)
@@ -381,6 +536,7 @@ func install(result: Dictionary) -> bool:
 	for v in layout.points:
 		extent.x = maxf(extent.x,absf(v[0]))
 		extent.y = maxf(extent.y,absf(v[2]))
+	extent *= float(physics_profile.parameters.spacing_scale)
 	fit_scale = minf(399.0/(extent.x+2),320.0/(extent.y+2))
 	set_view(fit_scale, CENTER)
 	return ok
@@ -400,6 +556,7 @@ func on_finished(ok: bool, detail: String) -> void:
 	refresh(detail)
 
 func release_drag() -> void:
+	regrab = Vector2.INF
 	if is_instance_valid(rope) and rope.held >= 0:
 		busy = true
 		recorder.input("release")
@@ -410,9 +567,19 @@ func pick(pos: Vector2) -> int:
 	var start := camera.project_ray_origin(pos)
 	var ray := PhysicsRayQueryParameters3D.create(start,start+Vector3(0,0,-80))
 	var hit := get_world_3d().direct_space_state.intersect_ray(ray)
-	return rope.bodies.find(hit.get("collider"))
+	return rope.bodies.find(hit.collider) if hit.get("collider") is RigidBody3D else -1
 
 func _unhandled_input(event: InputEvent) -> void:
+	if physics_panel and physics_panel.visible: return
+	if busy and gameplay and not loading and is_instance_valid(rope) and rope.damping_active():
+		if event is InputEventMouseMotion and regrab.is_finite():
+			regrab = event.position
+		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT and pick(event.position) >= 0:
+			if replay_header.is_empty():
+				regrab = event.position
+			else:
+				# This is an already resolved press after the recorded delta.
+				rope.interrupt_release()
 	if busy or not is_instance_valid(rope) or not event is InputEventMouse or (theater and theater.visible): return
 	var pos: Vector2 = event.position
 	if event is InputEventMouseMotion:
@@ -423,6 +590,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not event is InputEventMouseButton or not event.pressed: return
 	if rope.held >= 0: return
 	if event.button_index not in [MOUSE_BUTTON_LEFT,MOUSE_BUTTON_RIGHT,MOUSE_BUTTON_MIDDLE,MOUSE_BUTTON_WHEEL_UP,MOUSE_BUTTON_WHEEL_DOWN]: return
+	if event.button_index == MOUSE_BUTTON_LEFT:
+		start_grab(pos)
+		return
 	recorder.input("press",pos,event.button_index)
 	if event.button_index == MOUSE_BUTTON_WHEEL_UP:
 		set_view(ppm*1.3,pos)
@@ -433,17 +603,20 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event.button_index == MOUSE_BUTTON_RIGHT:
 		busy = true
 		refresh("Checking swap…")
-		rope.try_swap(focus+(pos-CENTER)/ppm,maxf(0.8,16.0/ppm))
-	elif event.button_index == MOUSE_BUTTON_LEFT:
-		var index := pick(pos)
-		if index >= 0:
-			recorder.body = index
-			rope.grab(index,focus+(pos-CENTER)/ppm)
-		else:
-			recorder.settled(false,"No visible strand.")
+		var p: Dictionary = physics_profile.parameters
+		rope.try_swap(focus+(pos-CENTER)/ppm,0.0 if gameplay else maxf(p.swap_click_world,p.swap_click_pixels/ppm))
+
+func start_grab(pos: Vector2) -> void:
+	recorder.input("press",pos,MOUSE_BUTTON_LEFT)
+	var index := pick(pos)
+	if index >= 0:
+		recorder.body = index
+		rope.grab(index,focus+(pos-CENTER)/ppm)
+	else:
+		recorder.settled(false,"No visible strand.")
 
 func _input(event: InputEvent) -> void:
-	if theater and theater.visible: return
+	if (theater and theater.visible) or (physics_panel and physics_panel.visible): return
 	if automatic and event.device != DRIVER_DEVICE:
 		get_viewport().set_input_as_handled()
 		return

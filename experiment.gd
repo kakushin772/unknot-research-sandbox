@@ -79,7 +79,7 @@ func perform(action: Dictionary) -> Dictionary:
 			await tick(1)
 			if rope.held < 0: break
 		mouse(p+offset,MOUSE_BUTTON_LEFT,false)
-	for i in 60:
+	for i in 100:
 		if not board.busy: return {"ok":rope.last_ok,"reason":rope.reason}
 		await tick(1)
 	healthy = false
@@ -112,7 +112,7 @@ func run(owner, benchmark: bool) -> void:
 	if not board.recorder.begin(true,cfg):
 		fail(board.recorder.last_error)
 		return
-	var report := {"engine":Engine.get_version_info().string,"physics":PhysicsServer3D.get_class(),
+	var report := {"physics_profile":board.physics_profile,"engine":Engine.get_version_info().string,"physics":PhysicsServer3D.get_class(),
 		"hz":Engine.physics_ticks_per_second,"source_pd":source,"pd":board.layout.pd,
 		"anchors":board.layout.anchors,"moves":board.layout.moves,"attempt":board.layout.attempt,
 		"row_ids":board.layout.row_ids,"next_id":board.layout.next_id,
@@ -138,7 +138,7 @@ func run(owner, benchmark: bool) -> void:
 		report.steps.append(result)
 	var ticks := Engine.get_physics_frames()-start
 	report.metrics = {"steps":report.steps.size(),"swaps":board.rope.swaps,
-		"completed":board.rope.clear_ticks >= 30,"ticks":ticks,
+		"completed":board.rope.completed(),"ticks":ticks,
 		"simulation_s":float(ticks)/report.hz,"wall_ms":(Time.get_ticks_usec()-timer)/1000.0}
 	if not board.recorder.finish("experiment"):
 		fail(board.recorder.last_error)
@@ -155,7 +155,9 @@ func run(owner, benchmark: bool) -> void:
 
 func measure() -> void:
 	print("DISPLAY gpu=",RenderingServer.get_video_adapter_name()," vsync=",DisplayServer.window_get_vsync_mode())
-	for n in [3,5,10,13,17,24,32,48,56,63,64]:
+	var paired := OS.get_environment("KNOT_PAIRED") == "1"
+	var examples := [3,5,10,13] if paired else [3,5,10,13,17,24,32,48,56,63,64]
+	for n in examples:
 		await board.generate("example",n)
 		if not board.last_load_ok:
 			fail(board.message.text)
@@ -174,6 +176,7 @@ func measure() -> void:
 				if rope.held < 0:
 					fail("Benchmark could not pick a strand.")
 					return
+			var amplitude: float = 2.0*board.ppm if paired or board.gameplay else 18.0
 			var frames := 0
 			var start := Time.get_ticks_usec()
 			var last := start
@@ -184,7 +187,7 @@ func measure() -> void:
 					var move := InputEventMouseMotion.new()
 					move.device = board.DRIVER_DEVICE
 					move.button_mask = MOUSE_BUTTON_MASK_LEFT
-					move.position = p+Vector2(0,18.0*sin(TAU*(last-start)/1500000.0))
+					move.position = p+Vector2(0,amplitude*sin(TAU*(last-start)/1500000.0))
 					board.get_viewport().push_input(move,true)
 				await tick(1)
 				var now := Time.get_ticks_usec()
@@ -202,7 +205,7 @@ func measure() -> void:
 					if not board.busy: break
 					await board.get_tree().physics_frame
 				if board.busy or not rope.last_ok or peak < 0.2:
-					fail("Benchmark drag failed to move or settle.")
+					fail("Benchmark drag failed to move or settle. " + rope.reason)
 					return
 			if rope.violations > 0:
 				fail("Guard rejected benchmark motion.")

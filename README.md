@@ -1,21 +1,33 @@
-# Unknot Research Sandbox
+# Unknot Research Sandbox · R8
 
-Import a planar knot diagram, generate an equivalent diagram through
-seeded Reidemeister moves and test physical actions on a closed rope.
-The generator certifies each step. A later player Swap can change the
-knot type. Reproduce a trial from its inputs and check the signed
-projection, body positions and action outcomes.
+Import a planar diagram (PD), drag a closed rope and swap a crossing.
+Use a seed to generate another diagram of the same knot with Spherogram.
+Record a session, inspect it frame by frame or rerun the inputs in a fresh
+Godot Jolt simulation. A deliberate Swap can change the knot type.
 
-This standalone Windows x64 project uses Godot 4.3, Godot Jolt and a local Python process. No account,
-server, game installation, imported artwork, level pack or editor import
-is required. The source release contains the free-mode experiment,
-basic rope physics and Swap. It excludes commercial levels and assets,
-store integrations, online services and player data.
-See [distribution review](AUDIT.md), [experimental method](METHOD.md),
-[dependency notices](THIRD_PARTY_NOTICES.md) and
-[acceptance evidence](ACCEPTANCE.md).
+**R8 starts in Gameplay.** Choose **To Research** on the board for
+strict protection. Both presets support PD import, seeded walks, local
+experiments, recording and export.
+
+| Preset | Drag and release | Swap and validation |
+| --- | --- | --- |
+| **Gameplay** (default) | Stable controls. Damping follows render time. An ambiguous projection does not rewind an entire drag. | Local depth confirmation. Failed exchanges restore the pre-Swap pose. Validation is observational. |
+| **Research** | R5 strict controls. Motion checks can reject a drag and restore its starting pose. | A Swap must reverse exactly one selected crossing and survive settling. Validation is strict. |
+
+Jolt collisions and continuous collision detection stay on in both presets.
+Use Research for studies that depend on the motion checks. Report the
+mode, parameter fingerprint and runtime with results. The two presets
+also use different completion criteria.
+
+[Acceptance results](ACCEPTANCE.md) · [Experiment protocol](METHOD.md) ·
+[Physics parameters](PARAMETERS.md) · [Stable comparison](STABLE_SOURCE.md)
 
 ## Run on Windows x64
+
+The launcher uses Godot 4.3, Godot Jolt and a local Python process.
+After setup the sandbox runs offline. The source includes generated
+examples and free-mode mechanics. No commercial levels, artwork, store
+integrations or user recordings are included. You can run it without the game.
 
 1. Install Python 3.12 x64. From this directory, prepare an environment
    with the tested versions. This setup step needs a package source.
@@ -47,9 +59,36 @@ See [distribution review](AUDIT.md), [experimental method](METHOD.md),
    verified Jolt files under ignored addons and registers the extension in
    .godot. No bulk import runs. Use the launcher on first boot.
 
+## Choose physics
+
+Use **To Research** or **To Gameplay** to switch presets. Switching
+finishes the recording and restarts the same starting diagram in a new
+process. The PD, row IDs, seed and walk certificate carry over. Any
+manual moves and Swaps reset.
+
+In **Advanced Physics**, edit the rope, solver, drag, Swap or safety
+settings. Choose **Apply & restart** to run the edited configuration.
+**Reset preset** immediately restores the current mode's defaults.
+**Esc** discards the draft. **Save JSON** and **Load JSON** use
+`physics_configs/`. See [units and bounds](PARAMETERS.md).
+
+For optional rollback in Gameplay, turn on **Safety → Extra rollback
+(R6)** and apply the change. This selects guarded Gameplay with a
+different Swap controller. Research always retains its own protection.
+
+```powershell
+$game = '.\Play Free Mode Sandbox.cmd'
+& $game --mode research
+& $game --mode gameplay
+```
+
+Run one command at a time. To launch a saved draft named `trial_01`, use
+`& $game --physics physics_configs\trial_01.json`. Place the same option
+before `--run example.json` to replace the experiment's physics settings.
+
 ## Explore a diagram
 
-Choose a generated braid closure from the two rows of examples (3–64).
+Choose a generated braid closure from the examples (3 to 64 crossings).
 Use the wheel over the rope to zoom around the pointer. Middle-click
 fits the entire diagram back into the play area. To enter a
 single planar closed component, paste JSON rows or the following trefoil,
@@ -88,7 +127,17 @@ At the cap try a reduction or R3 if available.
 
 Play normally or supply actions with `--run`. Both paths automatically save
 60 Hz recordings in **recordings/** inside the project. Keep that folder
-private. A clip includes the diagram, inputs and rope motion. It does not
+private. In the viewer, **Stable** and **Guarded** identify Gameplay
+sessions. **Research** identifies the strict preset. Edited configurations
+are marked **Custom**. Gameplay also records the order and exact timing of
+release updates, which can occur several times between physics ticks.
+
+Use `--inspect ID` to check `legacy_version` for older clips. R5, R6 and
+R7 clips can be viewed and exported. An input rerun requires the matching
+runtime. The [R5 source](https://github.com/kakushin772/unknot-research-sandbox/tree/470c24fd3f7b87135ac7ad92310a70c1b6518aa5)
+remains available for R5 runs. Each checkout has its own recording folder.
+
+A clip includes the diagram, inputs and rope motion. It does not
 capture the desktop, microphone or camera. No model or network is involved.
 
 - **Save** shows the running time and closes a clip immediately. A successful
@@ -116,6 +165,11 @@ capture the desktop, microphone or camera. No model or network is involved.
 | I / E / Esc | Toggle crossing IDs, export data or return to play |
 
 ## Record and reproduce an experiment
+
+Use [gameplay.json](gameplay.json) for Gameplay or
+[example.json](example.json) for Research. Both request the same actions.
+Set `physics_mode` explicitly in your JSON. R8 defaults to Gameplay if
+the field is missing. The walk examples explicitly use Research.
 
 ```powershell
 & '.\Play Free Mode Sandbox.cmd' --run walk.json
@@ -148,7 +202,7 @@ of the sandbox needs the matching source revision to rerun.
 Swap, drag and wait. [example.json](example.json) skips the walk and
 includes a deliberately missing target. Use the same commands for either.
 `--verify` reruns inputs headlessly. `--replay` renders the same trial.
-The 64-row example intentionally tries one occluded center before
+The [64-row example](walk64.json) intentionally tries one occluded center before
 performing a visible drag. Both verification modes independently audit the snapshots and compare a fresh Jolt run.
 Require exit code 0 and `AUDIT passed`. Files under .godot are private and
 reused. Run one process per checkout. Keep traces you need elsewhere.
@@ -156,30 +210,32 @@ There are no model calls, strategy rules, commercial levels or uploads.
 
 ## Validate locally
 
+Use a separate checkout for the synthetic tests. They create local
+recordings, screenshots and experiment traces. Run from the project root
+after setup.
+
 ```powershell
-.\.venv\Scripts\python.exe -B -m unittest discover -s router -v
-.\.venv\Scripts\python.exe -B review.py --window
-.\.venv\Scripts\python.exe -B review_recordings.py
+$py = '.\.venv\Scripts\python.exe'
+$game = '.\Play Free Mode Sandbox.cmd'
+& $py -B -m unittest discover -s router -v
+& $game --switch-check
+& $game --mode gameplay --check-window
+& $game --mode research --check-window
+& $game --release-check live
+& $py -B review_recordings.py --mode gameplay
+& $py -B review_recordings.py --mode research
 ```
 
-The last command exercises recording, scrubbing, export and fresh
-all-frame comparisons through the Windows launcher. It creates synthetic
-clips. Use a separate source checkout to keep test sessions out of a
-personal library. The second command includes the first suite, twenty
-consecutive switches,
-fast drags, a controlled mid-tick collision, native action and redraw
-replays, bidirectional move round trips,
-and rendered idle and dragging frame-rate samples. For the longer live
-128-seed survey run the launcher with `--walk-check` or add `--survey` to
-review.py. The separate `--stress` option checks each size 25–64 and
-36 seeded large walks with real physics. Use `python -B router/survey.py`
-and `python -B router/survey.py --large` for pre-solver diversity.
-Omit `--window` for headless review. To isolate one stage, pass `--check`,
-`--check-window` or `--benchmark` to the launcher. The rendered check saves
-synthetic screenshots under .godot. Check .godot/session.log for the last
-engine run. The manual `--check` also accepts a local `KNOT_CHECK_FILE` of
-one to four JSON PD strings. Use synthetic inputs only. review.py clears
-that override for its child processes.
+Free play and experiments without a mode default to Gameplay. For
+compatibility, the bare `--check`, `--check-window`, `--record-check` and
+`--benchmark` commands default to Research. The `--walk-check` and
+`--stress` suites always use Research.
+
+For the controlled drag tests, playback checks and frame-rate commands,
+see [how to reproduce the results](ACCEPTANCE.md#reproduce). Use
+`--walk-check` for the 128-seed survey or `--stress` for sizes 25 to 64
+and 36 seeded large walks. See the [methods](METHOD.md) for sampling
+limits and validation details.
 
 ## License
 
@@ -189,6 +245,7 @@ or, at your option, any later version. They are distributed without warranty.
 
 SPDX-License-Identifier: GPL-3.0-or-later
 
+[Distribution scope](AUDIT.md) covers the source and external dependencies.
 [REUSE.toml](REUSE.toml) identifies the covered files. The upstream texts
 in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) retain their respective
 terms. Install external dependencies separately. Do not include local

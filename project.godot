@@ -2,6 +2,8 @@ config_version=5
 
 [application]
 config/name="Free Mode"
+config/use_custom_user_dir=true
+config/custom_user_dir_name="FM"
 config/features=PackedStringArray("4.3", "GL Compatibility")
 run/main_scene="res://board.tscn"
 

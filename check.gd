@@ -77,10 +77,56 @@ func exercise(hits: Array) -> void:
 		board.get_viewport().push_input(motion,true)
 		await board.get_tree().process_frame
 	mouse(pos+Vector2(32,0),MOUSE_BUTTON_LEFT,false)
-	print("DRAG dx=",held.position.x-start.x," released=",rope.held < 0)
-	expect(held.position.x-start.x > 0.3 and rope.held < 0,"drag displacement and release")
+	var travel := held.position.distance_to(start)
+	print("DRAG dx=",held.position.x-start.x," xyz=",travel," released=",rope.held < 0)
+	# Stable spends the first quarter second accelerating towards a high
+	# target. Keep the original R5 test, and measure both over a longer pull.
+	expect((travel > 0.01 if board.gameplay else held.position.x-start.x > 0.3) and rope.held < 0,"short drag displacement and release")
 	await wait_idle()
 	expect(rope.last_ok and rope.violations == 0,"drag settled without penetration")
+	await sustained(5.0)
+
+func sustained(distance: float) -> void:
+	var rope = board.rope
+	var edge: RigidBody3D = rope.bodies[0]
+	for body in rope.bodies:
+		if body.position.x > edge.position.x: edge = body
+	var pos: Vector2 = board.camera.unproject_position(edge.position)
+	var before: PackedVector3Array = rope.positions()
+	var prior: int = rope.violations
+	var count: int = rope.swaps
+	mouse(pos,MOUSE_BUTTON_LEFT,true)
+	expect(rope.held >= 0,"sustained drag through viewport")
+	if rope.held < 0: return
+	var held: RigidBody3D = rope.bodies[rope.held]
+	var start := held.position
+	var delta := Vector2(0,distance if pos.y < board.CENTER.y else -distance)
+	var pull := InputEventMouseMotion.new()
+	pull.device = board.DRIVER_DEVICE
+	pull.button_mask = MOUSE_BUTTON_MASK_LEFT
+	for i in range(1,61):
+		pull.position = pos + delta*board.ppm*minf(i/30.0,1.0)
+		board.get_viewport().push_input(pull,true)
+		await board.get_tree().process_frame
+		if rope.held < 0: break
+	if board.gameplay and not rope.guarded:
+		expect(rope.held >= 0 and rope.checkpoint.is_empty() and rope.violations == prior,"Stable kept hold through final motion")
+	var lifted := held.position
+	mouse(pull.position,MOUSE_BUTTON_LEFT,false)
+	await wait_idle()
+	var lateral := absf(lifted.y-start.y)
+	print("PULL dy=",lateral," dz=",lifted.z-start.z," rebound=",lifted.distance_to(held.position)," result=",rope.reason)
+	# The wide arc can move two projected crossings into an ambiguous
+	# neighborhood. Verify the exact rollback, then require a real pull.
+	if distance == 5.0 and not rope.last_ok:
+		var drift := 0.0
+		for i in before.size():
+			drift = maxf(drift,before[i].distance_to(rope.bodies[i].position))
+		print("PULL rejected drift=",drift," swaps=",rope.swaps)
+		expect(rope.violations == prior+1 and rope.swaps == count and drift < 0.001 and rope.reason.contains("Ambiguous"),"wide pull restored state")
+		await sustained(3.0)
+		return
+	expect(lateral > 0.3 and rope.held < 0 and rope.last_ok and rope.violations == prior,"sustained pull and settle")
 
 func adversarial_drag() -> void:
 	# A large, abrupt mouse move towards the opposite edge. A blocked
@@ -118,7 +164,7 @@ func adversarial_drag() -> void:
 	print("STRESS accepted=",rope.last_ok," guard=",rope.violations," peak=",peak," neighbor=",propagated," displacement=",drift," result=",rope.reason)
 	expect(peak > 0.3 and propagated > 0.1,"stress propagated motion to neighboring body")
 	expect(rope.swaps == count and rope.max_link() < 1.65,"stress kept budget and links")
-	expect((rope.last_ok and rope.violations == 0 and drift > 1.0) or (not rope.last_ok and rope.violations == rejected+1 and rope.reason != "" and drift < 0.05),"stress safe path or rollback")
+	expect((rope.last_ok and rope.violations == rejected and drift > 1.0) or (not rope.last_ok and rope.violations == rejected+1 and rope.reason != "" and drift < 0.05),"stress safe path or rollback")
 
 func interrupted_sweep() -> void:
 	# Controlled fault injection. Both endpoints have identical signed
@@ -144,6 +190,13 @@ func interrupted_sweep() -> void:
 	for i in before.size():
 		drift = maxf(drift,before[i].distance_to(rope.bodies[i].position))
 	print("INJECT valid_endpoint=",valid_endpoint," rejected=",rope.reason," rollback_error=",drift)
+	if board.gameplay and not rope.guarded:
+		expect(valid_endpoint and rope.held >= 0 and rope.violations == rejected and drift > 1.0,"no rewind after injected discontinuity")
+		mouse(p,MOUSE_BUTTON_LEFT,false)
+		await wait_idle()
+		# Discard this artificial discontinuity before testing more interactions.
+		await press(board.retry)
+		return
 	expect(valid_endpoint and rope.reason.begins_with("Unsafe") and rope.violations == rejected+1,"detect hidden mid-tick crossing")
 	expect(not rope.last_ok and rope.held < 0 and rope.swaps == swaps and drift < 0.001,"roll back injected sweep")
 	mouse(p,MOUSE_BUTTON_LEFT,false)
@@ -200,6 +253,40 @@ func near_vertex() -> void:
 		if last.is_empty(): hits[0].id = 0
 		else: expect(Diagram.track(last,hits,5,1) == 1 and hits[0].id == 0,"vertex preserves identity")
 		last = hits
+
+# Actual viewport presses and motion. No artificial discontinuity is ever
+# inserted into a clip used to study normal or adversarial pulls.
+func drag_review(owner) -> void:
+	board = owner
+	for index in 4:
+		var n: int = [3,5,10,13][index]
+		await press(board.examples[index])
+		if not board.last_load_ok or board.recorder.writer == null:
+			printerr("DRAG_CHECK could not load or record ",n)
+			board.get_tree().quit(1)
+			return
+		var rope = board.rope
+		# Match the pre-gesture timing of the signed viewport regression.
+		# Let the failed import return without replacing the active chain.
+		var initial := inspect_rope("PULL_START")
+		board.editor.text = "[[1,2,3,4]]"
+		await press(board.submit)
+		expect(board.rope == rope and not board.last_load_ok,"invalid PD preserves current recording")
+		board.editor.text = JSON.stringify(board.layout.pd)
+		await exercise(initial)
+		if board.gameplay and n == 10:
+			expect(rope.violations == (1 if rope.guarded else 0),"10-row rollback regression")
+		await adversarial_drag()
+		if board.gameplay and not rope.guarded:
+			expect(rope.last_ok and rope.violations == 0 and rope.swaps == 1,"Stable did not cancel a pull")
+		await settle(40)
+		if not board.recorder.finish("save"):
+			printerr(board.recorder.last_error)
+			board.get_tree().quit(1)
+			return
+		print("PULL_CLIP ",n," ",board.recorder.saved[-1]," guards=",rope.violations)
+	if failures == 0: print("DRAG_CHECK ok")
+	board.get_tree().quit(0 if failures == 0 else 1)
 
 func run(owner, capture: bool) -> void:
 	board = owner

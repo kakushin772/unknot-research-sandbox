@@ -36,7 +36,7 @@ def episode(cfg, verify=True):
 
 
 def one(pd, move, seed=5):
-    result = episode(dict(protocol="free-mode/1", pd=json.dumps(pd), seed=seed, redraw=True,
+    result = episode(dict(protocol="free-mode/1", physics_mode="research", pd=json.dumps(pd), seed=seed, redraw=True,
                           walk={"steps":1, "weights":{move:1}}, actions=[{"op":"wait","ticks":5}]))
     expect(result["moves"] == [move], "Expected the requested exact move.")
     print("MOVE", move, len(pd), "to", len(result["pd"]), flush=True)
@@ -91,7 +91,7 @@ def main():
         launch("--verify", ".godot/run.json")
 
     for size in (3, 5, 10, 13):
-        cfg = dict(protocol="free-mode/1", seed=22, redraw=True, example=size, rest=5,
+        cfg = dict(protocol="free-mode/1", physics_mode="research", seed=22, redraw=True, example=size, rest=5,
                    actions=[dict(op="wait", ticks=30), dict(op="swap", id=999)])
         if size == 3:
             del cfg["example"]

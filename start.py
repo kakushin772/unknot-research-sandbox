@@ -60,12 +60,41 @@ def prepare():
     return godot, cache
 
 
+def launch_options(argv):
+    """Only a free session, benchmark or recording test uses the selected preset."""
+    import profiles
+    selected = None
+    if argv[:1] == ["--mode"]:
+        if len(argv) < 2 or argv[1] not in profiles.MODES:
+            raise ValueError("Use --mode gameplay or --mode research.")
+        selected, argv = argv[1], argv[2:]
+    command = argv[0] if argv else ""
+    if command in ("--walk-check", "--stress") or (command in ("--check", "--check-window", "--benchmark") and selected is None):
+        selected = "research"
+    if command == "--record-check" and selected is None:
+        selected = "research"
+    return argv, selected or profiles.DEFAULT
+
+
 def main():
     # The entry point uses Python isolated mode. Only import the bundled
     # protocol from this source directory, never from the caller's cwd.
     sys.path.insert(0, str(ROOT))
+    import profiles
     import protocol
-    argv = sys.argv[1:]
+    raw = sys.argv[1:]
+    external = None
+    if raw[:1] == ["--physics"]:
+        if not (len(raw) == 2 or (len(raw) == 4 and raw[2] == "--run") or
+                (len(raw) == 3 and raw[2] in ("--check", "--check-window", "--record-check", "--drag-check"))):
+            raise ValueError("Use --physics FILE alone or before --run CONFIG.")
+        from config_store import read_config
+        external = read_config(raw[1])
+        raw = raw[2:]
+    argv, physics_mode = launch_options(raw)
+    if external:
+        physics_mode = external["physics_mode"]
+    changes = external["physics_overrides"] if external else {}
     mode = argv[0] if argv else ""
     expected = None
     if mode in ("--recordings", "--inspect", "--export", "--watch", "--resimulate"):
@@ -83,8 +112,13 @@ def main():
             print(recording.export(key))
             return 0
         meta = recording.metadata(key)
+        physics_mode = meta["physics_mode"]
+        if not meta["legacy"]:
+            changes = profiles.overrides(meta["physics_profile"])
         if mode == "--resimulate":
             recording.verify(key)
+            if meta["legacy"]:
+                raise ValueError(f"{meta.get('legacy_version', 'R5')} recording. Use --watch or --export with this version.")
             if not meta["initial"] or meta["end_reason"] == "segment":
                 raise ValueError("Continuation or split clip. Use --watch for exact state playback.")
             if meta["runtime"] != protocol.runtime():
@@ -93,17 +127,25 @@ def main():
             if meta["source"] == "agent":
                 mode = "--run"
     experiment = mode in ("--run", "--verify", "--replay")
-    if (experiment and len(argv) != 2) or (not experiment and mode not in ("--watch", "--resimulate") and argv not in (
-            [], ["--check"], ["--check-window"], ["--benchmark"], ["--walk-check"], ["--stress"], ["--record-check"])):
-        raise SystemExit("Use --recordings, --inspect ID, --export ID, --watch ID, --resimulate ID, --record-check, --check, --check-window, --walk-check, --stress, --benchmark, --run CONFIG, --verify TRACE or --replay TRACE.")
+    if mode == "--release-check" and (physics_mode != "gameplay" or len(argv) != 2 or
+                                      argv[1] not in ("30", "60", "144", "live")):
+        raise ValueError("Use --release-check 30|60|144|live with the Gameplay preset.")
+    if (experiment and len(argv) != 2) or (not experiment and mode not in ("--watch", "--resimulate", "--release-check") and argv not in (
+            [], ["--switch-check"], ["--drag-check"], ["--check"], ["--check-window"], ["--benchmark"], ["--paired-benchmark"], ["--walk-check"], ["--stress"], ["--record-check"])):
+        raise SystemExit("Use --physics FILE, --mode gameplay|research, --recordings, --inspect ID, --export ID, --watch ID, --resimulate ID, --record-check, --check, --check-window, --walk-check, --stress, --benchmark, --run CONFIG, --verify TRACE or --replay TRACE.")
+    paired = mode == "--paired-benchmark"
+    if paired:
+        mode = "--benchmark"
     godot, cache = prepare()
-    private = cache / "local-user"
+    private = cache / "u"
     private.mkdir(exist_ok=True)
     env = dict(os.environ, APPDATA=str(private), LOCALAPPDATA=str(private),
                PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
     for name in ("PYTHONPATH", "FREE_MODE_CONFIG", "KNOT_CHECK_FILE"):
         env.pop(name, None)
-    env["KNOT_RUNTIME"] = json.dumps(protocol.runtime(), separators=(",", ":"))
+    info = protocol.runtime()
+    env["KNOT_RUNTIME"] = json.dumps(info, separators=(",", ":"))
+    env["KNOT_PAIRED"] = "1" if paired else "0"
     env["KNOT_ARCHIVE"] = "1" if mode == "--run" else "0"
     env["KNOT_TAPE"] = key if mode in ("--watch", "--resimulate") else ""
     args = [godot, "--path", str(ROOT), "--audio-driver", "Dummy",
@@ -119,11 +161,14 @@ def main():
             config = protocol.configuration(json.loads(meta["config_json"]))
         elif mode == "--run":
             config = protocol.configuration(protocol.read_json(path, 65536))
+            if external:
+                config = protocol.configuration({**config, **external})
         else:
             original = protocol.read_json(path, 16 * 1024**2)
             protocol.audit(original)
             config = original["config"]
-        info = protocol.runtime()
+        physics_mode = config["physics_mode"]
+        changes = config.get("physics_overrides", {})
         if original and info != original["runtime"]:
             raise ValueError("Source or dependencies differ from trace.")
         encoded = json.dumps(config, separators=(",", ":")).encode()
@@ -134,25 +179,37 @@ def main():
         if path in {target.resolve(), (cache / "native.json").resolve()}:
             raise ValueError("Keep input separate from generated output.")
         args.extend(["--fixed-fps", "60", "--quit-after", "36000"])
+    elif mode == "--release-check":
+        if argv[1] != "live":
+            args.extend(["--fixed-fps", argv[1]])
+        args.extend(["--quit-after", "6000"])
     elif mode in ("--resimulate", "--record-check"):
         args.extend(["--fixed-fps", "60", "--quit-after", "1000000" if expected else "4000"])
     elif mode in ("--walk-check", "--stress"):
         args.extend(["--fixed-fps", "60", "--quit-after", "65000"])
-    elif mode in ("--check", "--check-window"):
-        args.extend(["--fixed-fps", "60", "--quit-after", "5000"])
+    elif mode in ("--check", "--check-window", "--switch-check", "--drag-check"):
+        args.extend(["--fixed-fps", "60", "--quit-after", "7500"])
     if mode == "--check" and os.getenv("KNOT_CHECK_FILE"):
         env["KNOT_CHECK_FILE"] = os.environ["KNOT_CHECK_FILE"]
+    presets = profiles.profiles()
+    presets[physics_mode] = profiles.profile(physics_mode, changes)
+    env["KNOT_PROFILES"] = json.dumps(presets, separators=(",", ":"), allow_nan=False)
+    env["KNOT_MODE"] = physics_mode
     args.extend(["--", sys.executable])
     if mode:
         args.append("--experiment" if experiment else mode)
     try:
-        code = subprocess.call(args, env=env, cwd=ROOT, timeout=300 if mode == "--benchmark" else None)
+        import boot_profile
+        code = boot_profile.boot(args, env=env, cwd=ROOT, timeout=300 if mode == "--benchmark" else None)
     except subprocess.TimeoutExpired:
         raise ValueError("Benchmark timed out.") from None
     if code or not mode or mode == "--watch":
         return code
     log = (cache / "session.log").read_text(encoding="utf8", errors="replace")
-    marker = ("RECORDER_RESULT ok" if mode == "--record-check" else
+    marker = ("RELEASE_CHECK ok" if mode == "--release-check" else
+              "DRAG_CHECK ok" if mode == "--drag-check" else
+              "MODE_SWITCH_RESULT ok" if mode == "--switch-check" else
+              "RECORDER_RESULT ok" if mode == "--record-check" else
               "RESIMULATED " if mode == "--resimulate" else
               "STRESS_RESULT passed=76 total=76 failures=0" if mode == "--stress" else
               "WALK_RESULT passed=128 failures=0" if mode == "--walk-check" else
@@ -170,7 +227,7 @@ def main():
         if original:
             print("REPLAY max_position_error=%.8f" % protocol.compare(original, trace))
         target.write_text(json.dumps(trace, allow_nan=False, separators=(",", ":")), encoding="utf8")
-        print("AUDIT passed", target.relative_to(ROOT))
+        print("AUDIT passed", target.relative_to(ROOT), profiles.validation_level(trace["physics_profile"]))
         if mode == "--run":
             if not trace.get("recording_ids"):
                 raise ValueError("The experiment produced no recording.")

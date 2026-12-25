@@ -1,5 +1,14 @@
 # Distribution review
 
+R8 · 25 December 2026
+
+R8 distributes standalone source, documentation and synthetic examples.
+The new Gameplay controls adapt the developer's 1.2.1 Stable behavior.
+The [reference comparison](STABLE_SOURCE.md) describes the implementation
+and its limits. R8 also adds physics presets, parameter editing, render
+timing in recordings and independent motion tests. The external pins
+and third-party notices are unchanged from R5.
+
 ## Source license
 
 The project's own source code is licensed under the GNU General Public
@@ -38,16 +47,17 @@ separate product. Preserve the [third-party credits and license texts](THIRD_PAR
 
 ## Included source
 
-- The board, UI, runtime sphere chain, pin creation, drag logic, Swap
-  transaction, signed projection checks and test scene driver are standalone
-  code. The rope is made of engine capsule primitives and a custom shader.
+- The board, physics presets, release controller, Swap logic, projection
+  checks, recording tools and synthetic test drivers are project source.
+  No commercial project tree or build is included. The rope is made of
+  engine capsule primitives and a custom shader.
   All other visuals use engine controls, solid colors and the default font.
   No fonts, music, images, recordings or external UI assets are packaged.
 - The router adapts only the existing local mathematical routines for
   planar validation, knot moves, geometry, sampling, and layout. The
   owner confirmed the rights to these routines.
-- The Windows entry point and JSON bridge are local source. No binary
-  modules, package wheels or prior Git history belong in the source tree.
+- The Windows entry point and JSON bridge are local source. The public
+  history contains only the standalone project.
 
 ## Reusable mathematical test inputs
 
@@ -67,7 +77,7 @@ last pair is (1, 1) to keep the closure connected. The three walk example
 files select these generated sources. Additional tests enumerate small
 port pairings or build their inputs with local Spherogram moves.
 
-The new walk code calls Spherogram's link, strand, face, reversal and
+The walk code calls Spherogram's link, strand, face, reversal and
 simplification APIs directly, including private rebuild behavior.
 The independent certificate reader uses only Python built-ins.
 The walk adds no external package or asset.
@@ -165,7 +175,9 @@ Startup verifies a local ZIP and does not download packages. The app runs
 the local layout worker and, on request, the recording exporter. Input is written briefly to an isolated per-process
 request file under .godot and removed after the worker returns. Interruptions
 can leave files behind. Experiment settings, raw traces, logs and test screenshots under .godot are local.
-The ignored recordings/ folder is independent of .godot. It contains
+The launcher writes a temporary `override.cfg` while the game is running.
+The ignored `physics_configs/` folder holds user-saved parameter drafts.
+The ignored `recordings/` folder is independent of `.godot`. It contains
 per-clip data and any requested exports and can outlive the engine cache.
 These files can contain the submitted diagram, precise timestamps, pointer
 coordinates, input history and experimental outcomes. Do not force-add

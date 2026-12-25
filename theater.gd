@@ -177,6 +177,18 @@ func _build_panel() -> void:
 	_notice.max_lines_visible = 2
 
 
+func _mode_name(meta: Dictionary) -> String:
+	var preset = meta.get("physics_profile")
+	if preset is Dictionary:
+		var tag := str(preset.get("mode","?")).capitalize()
+		if meta.get("runtime",{}).get("source_sha256") == "248a12de65ad635bbb41fe35f27378a55d10185a5c9e95f91273f34355e5e1bd":
+			return tag + (" R6*" if preset.get("custom",false) else " R6")
+		if preset.get("mode") == "gameplay": tag = "Guarded" if preset.get("parameters",{}).get("guard_rollback",0) else "Stable"
+		return tag + (" Custom" if preset.get("custom",false) else "")
+	if meta.get("runtime",{}) is Dictionary and meta.get("runtime",{}).get("source_sha256") == "f8543e88f259f850d532ed792790361c0dfd090875df7086fd8f0714b3a246da":
+		return "Research R5"
+	return "Unknown"
+
 func show_library(key: String = "") -> void:
 	if not visible:
 		_was_paused = get_tree().paused
@@ -209,9 +221,9 @@ func show_library(key: String = "") -> void:
 		var utc := str(meta.created_utc).replace("T", " ").left(19)
 		var source := str(meta.source).capitalize()
 		var duration := _clock(int(meta.frame_count)-1, int(meta.hz))
-		var i := list.add_item("%s    %s    %s" % [utc, source, duration])
+		var i := list.add_item("%s  %s  %s  %s" % [utc.substr(11), source, _mode_name(meta), duration])
 		list.set_item_metadata(i, str(meta.id))
-		list.set_item_tooltip(i, "%s UTC   /   %s" % [utc, meta.id])
+		list.set_item_tooltip(i, "%s UTC   /   %s" % [utc, meta.id] + "\n" + str(meta.get("physics_profile",{}).get("sha256","R5")))
 	_library.text = "LOCAL LIBRARY    /    %d    ·    UTC" % list.item_count
 	if not key.is_empty():
 		select_recording(key)
@@ -279,6 +291,7 @@ func select_recording(key: String) -> bool:
 	timeline.max_value = maxi(1, tape.frame_count - 1)
 	# Keep navigation useful even when every pointer move was recorded.
 	for event in tape.events:
+		if event.kind == "release_delta": continue
 		if event.kind == "input" and event.get("op") in ["motion", "move"]: continue
 		var at := int(event.frame)
 		if at >= tape.frame_count: continue
@@ -294,7 +307,7 @@ func select_recording(key: String) -> bool:
 	if tape.meta.get("pd") is Array: rows = _quantity(tape.meta.pd.size(), "row")
 	_info.text = "%s  ·  %s  ·  %d Hz  ·  Seed %s" % [
 		rows, _quantity(int(tape.meta.body_count), "body", "bodies"), _hz, seed_text]
-	_info.tooltip_text = key
+	_info.tooltip_text = _mode_name(tape.meta) + " / " + key
 	if tape.meta.get("moves") is Array:
 		var moves := PackedStringArray()
 		for move in tape.meta.moves:
@@ -370,7 +383,7 @@ func _present(i: int) -> bool:
 	_action.text = "Playing" if playing else "Paused"
 	if sample.swapping: _action.text += "   /   Swap"
 	elif sample.held >= 0: _action.text += "   /   Drag %d" % sample.held
-	elif sample.clear_ticks >= 30: _action.text += "   /   Clear"
+	elif sample.clear_ticks >= int(tape.meta.get("physics_profile",{}).get("parameters",{}).get("clear_ticks",30)): _action.text += "   /   Clear"
 	_counts.text = "%s    ·    %s    ·    %d guard stops" % [
 		_quantity(sample.hits.size(), "crossing"), _quantity(sample.swaps, "swap"), sample.guard_rejections]
 	var index := _event_frames.bsearch(frame, false)-1

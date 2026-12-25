@@ -38,7 +38,7 @@ func begin(initial: bool, request = null) -> bool:
 	if writer != null or not last_error.is_empty(): return false
 	config = request
 	var layout: Dictionary = board.layout
-	var info := {"source":source,"initial":initial,"warmup":warmup,
+	var info := {"physics_profile":board.physics_profile,"source":source,"initial":initial,"warmup":warmup,
 		"engine":Engine.get_version_info().string + "." + Engine.get_version_info().hash,
 		"physics":PhysicsServer3D.get_class(),
 		"runtime":JSON.parse_string(OS.get_environment("KNOT_RUNTIME")),
@@ -68,7 +68,7 @@ func finish(reason: String) -> bool:
 	if writer == null: return last_error.is_empty()
 	var ticks: int = writer.frame_count - 1
 	var stats := {"steps":actions.size(),"ticks":ticks,"simulation_s":float(ticks)/60,
-		"swaps":board.rope.swaps-first_swaps,"completed":board.rope.clear_ticks >= 30}
+		"swaps":board.rope.swaps-first_swaps,"completed":board.rope.completed()}
 	if not writer.finish({"actions":actions,"metrics":stats,"end_reason":reason,"wall_ms":Time.get_ticks_msec()-opened_at}):
 		problem(writer.error)
 		return false

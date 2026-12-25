@@ -1,7 +1,7 @@
 extends Node3D
 
 const Diagram = preload("res://projection.gd")
-const RADIUS := 0.75
+var params := {}
 var bodies: Array[RigidBody3D] = []
 var pins: Array = []
 var mesh := MultiMesh.new()
@@ -10,7 +10,6 @@ var target := Vector2.ZERO
 var swapping := false
 var swaps := 0
 const Sweep = preload("res://sweep.gd")
-const SETTLE := 48
 var hits := []
 var next_id := 0
 var clear_ticks := 0
@@ -28,13 +27,17 @@ signal sampled
 
 func build(points: Array, anchors: Array, row_ids: Array, cursor: int) -> bool:
 	var sphere := SphereShape3D.new()
-	sphere.radius = RADIUS
+	sphere.radius = params.radius
 	for sample in points:
 		var body := RigidBody3D.new()
-		body.position = Vector3(sample[0], -sample[2], sample[1]+RADIUS+0.02)
-		body.linear_damp = 2.0
-		body.angular_damp = 2.0
-		body.continuous_cd = true
+		var spacing := float(params.spacing_scale)
+		body.position = Vector3(sample[0]*spacing,-sample[2]*spacing,sample[1]*spacing+float(params.radius)+float(params.spawn_lift))
+		body.linear_damp = params.linear_damp
+		body.angular_damp = params.angular_damp
+		body.mass = params.mass
+		body.collision_layer = int(params.body_layer)
+		body.collision_mask = int(params.body_mask)
+		body.continuous_cd = params.continuous_cd
 		var collider := CollisionShape3D.new()
 		collider.shape = sphere
 		body.add_child(collider)
@@ -53,8 +56,8 @@ func build(points: Array, anchors: Array, row_ids: Array, cursor: int) -> bool:
 		var b := bodies[(i+1)%bodies.size()]
 		var pin = ClassDB.instantiate("JoltPinJoint3D")
 		pin.position = (a.position+b.position)*0.5
-		pin.solver_position_iterations = 6
-		pin.solver_velocity_iterations = 3
+		pin.solver_position_iterations = int(params.pin_positions)
+		pin.solver_velocity_iterations = int(params.pin_velocities)
 		add_child(pin)
 		pin.node_a = pin.get_path_to(a)
 		pin.node_b = pin.get_path_to(b)
@@ -128,7 +131,12 @@ func restore(saved: Dictionary) -> void:
 	update_mesh()
 
 func finish(ok: bool, detail: String) -> void:
-	if not ok and not checkpoint.is_empty(): restore(checkpoint)
+	if not ok and not checkpoint.is_empty():
+		restore(checkpoint)
+		if int(params.rollback_stop) == 1:
+			for body in bodies:
+				body.linear_velocity = Vector3.ZERO
+				body.angular_velocity = Vector3.ZERO
 	held = -1
 	deadline = 0
 	swapping = false
@@ -147,25 +155,54 @@ func grab(index: int, point: Vector2) -> void:
 func release() -> void:
 	if held < 0: return
 	held = -1
-	deadline = SETTLE
+	deadline = int(params.release_ticks)
+
+func completed() -> bool:
+	return clear_ticks >= int(params.clear_ticks)
+
+func can_clear() -> bool:
+	return hits.is_empty() and held < 0
+
+func move_held() -> void:
+	var b := bodies[held]
+	var goal := Vector3(target.x,-target.y,params.grab_ceiling)
+	b.linear_velocity = ((goal-b.position)*float(params.drag_gain)).limit_length(params.drag_speed)
+
+func limit_link() -> float:
+	return params.guard_max_link
+
+func step_deadline() -> void:
+	deadline -= 1
+	if deadline == 0:
+		if swapping: swaps += 1
+		finish(true,"Swap confirmed." if swapping else "Drag settled.")
 
 func _physics_process(_delta: float) -> void:
 	solve_tick()
 	sampled.emit()
 
+func certify(now: PackedVector3Array, pairs: Array) -> String:
+	return Sweep.check(previous,now,pairs)
+
 func solve_tick() -> void:
 	var now := positions()
 	var pairs := []
 	var changed := previous != now
-	var error := Sweep.check(previous,now,pairs) if changed else ""
+	var error := certify(now,pairs) if changed else ""
 	if changed and error.is_empty():
+		var limit := limit_link()
 		for i in now.size():
-			if now[i].distance_to(now[i-1]) >= 1.65:
+			if now[i].distance_to(now[i-1]) >= limit:
 				error = "Overstretched link."
 				break
 	var current := Diagram.projected(now,pairs) if changed and error.is_empty() else hits
 	var upcoming := Diagram.track(hits,current,bodies.size(),next_id) if changed and error.is_empty() else next_id
 	if upcoming < 0: error = "Ambiguous crossing or unexpected depth reversal."
+	if params.guard_gap > 0.25 and error.is_empty():
+		for crossing in current:
+			if absf(crossing.gap) < params.guard_gap:
+				error = "Crossing below configured depth gap."
+				break
 	if swapping and error.is_empty() and not Diagram.one_flip(checkpoint.hits,current,selected,bodies.size()):
 		error = "Swap affected another crossing or lost its target."
 	if not error.is_empty():
@@ -184,16 +221,11 @@ func solve_tick() -> void:
 		update_mesh()
 	hits = current
 	next_id = upcoming
-	clear_ticks = clear_ticks+1 if hits.is_empty() and held < 0 else 0
+	clear_ticks = clear_ticks+1 if can_clear() else 0
 	if held >= 0:
-		var b := bodies[held]
-		var goal := Vector3(target.x,-target.y,2.7)
-		b.linear_velocity = ((goal-b.position)*13.0).limit_length(10.0)
+		move_held()
 	elif deadline > 0:
-		deadline -= 1
-		if deadline == 0:
-			if swapping: swaps += 1
-			finish(true,"Swap confirmed." if swapping else "Drag settled.")
+		step_deadline()
 
 # At the only permitted discontinuity XY stays fixed. Exactly one signed
 # crossing must reverse immediately and remain reversed throughout settling.
@@ -211,7 +243,7 @@ func try_swap(pos: Vector2, tolerance: float) -> void:
 			selected = i
 		else:
 			second = minf(second,distance)
-	if selected < 0 or second-best < 0.15:
+	if selected < 0 or second-best < params.swap_ambiguity:
 		finish(false,"Select one unambiguous crossing.")
 		return
 	checkpoint = snapshot()
@@ -222,14 +254,14 @@ func try_swap(pos: Vector2, tolerance: float) -> void:
 	for i in bodies.size():
 		var da := Diagram.distance_on_ring(h.a,i,bodies.size())
 		var db := Diagram.distance_on_ring(h.b,i,bodies.size())
-		var weight := 1.0-smoothstep(0.35,3.4,minf(da,db))
+		var weight := 1.0-smoothstep(params.swap_full_weight,params.swap_radius,minf(da,db))
 		if weight == 0: continue
 		var b := bodies[i]
 		b.sleeping = false
 		b.linear_velocity = Vector3.ZERO
 		b.angular_velocity = Vector3.ZERO
 		var lift: bool = (da > db) == (h.gap > 0)
-		b.position.z = lerpf(b.position.z, 2.95 if lift else RADIUS, weight)
+		b.position.z = lerpf(b.position.z, params.swap_upper_z if lift else params.swap_lower_z, weight)
 	var raised := Diagram.crossings(bodies)
 	if not Diagram.vertical_safe(previous,positions()) or not Diagram.one_flip(hits,raised,selected,bodies.size()):
 		finish(false,"Unsafe Swap. Original state restored.")
@@ -238,4 +270,4 @@ func try_swap(pos: Vector2, tolerance: float) -> void:
 	hits = raised
 	update_mesh()
 	previous = positions()
-	deadline = SETTLE
+	deadline = int(params.swap_settle_ticks)

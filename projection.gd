@@ -130,6 +130,27 @@ static func track(before: Array, after: Array, n: int, next: int) -> int:
 			next += 1
 	return next
 
+# Observation never writes to bodies. Keep a material ID only for a unique
+# correspondence in both directions, including when its signed depth changes.
+# Ambiguous projections retire their old IDs without cancelling the gesture.
+static func observe(before: Array, after: Array, n: int, next: int) -> int:
+	var index := material_index(before,n)
+	var counts := {}
+	for y in after:
+		var matches := 0
+		for x in index[floori((y.a+y.b)*index.size()/n) % index.size()]:
+			var direction := alignment(x,y,n,1.25)
+			if direction == 0 or x.turn != direction*y.turn: continue
+			counts[x.id] = counts.get(x.id,0)+1
+			y.id = x.id
+			matches += 1
+		if matches != 1: y.erase("id")
+	for y in after:
+		if not y.has("id") or counts[y.id] != 1:
+			y.id = next
+			next += 1
+	return next
+
 static func one_flip(before: Array, after: Array, selected: int, n: int) -> bool:
 	if before.size() != after.size() or selected < 0 or selected >= before.size(): return false
 	var used := {}

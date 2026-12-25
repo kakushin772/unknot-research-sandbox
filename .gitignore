@@ -6,3 +6,5 @@ __pycache__/
 *.pyc
 *.log
 *.tmp
+/override.cfg
+/physics_configs/

@@ -66,6 +66,12 @@ func resimulate(owner, key: String) -> void:
 			if item.kind == "input" and not replay_input(item):
 				die("Unexpected player input.")
 				return
+			if item.kind == "release_delta":
+				var encoded: String = item.get("dt64","")
+				var bytes := encoded.hex_decode()
+				if bytes.size() != 8 or not board.apply_release_delta(bytes.decode_double(0)):
+					die("Unexpected release clock sample.")
+					return
 			cursor += 1
 		if f+1 < tape.frame_count: await board.get_tree().process_frame
 	if not board.recorder.finish("resimulation") or board.recorder.saved.size() != 1:

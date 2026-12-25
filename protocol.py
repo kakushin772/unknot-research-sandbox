@@ -6,6 +6,7 @@ from pathlib import Path
 import json
 import platform
 
+import profiles
 from observer import validate
 from router.walk_spec import LIMIT, advance, options
 
@@ -34,13 +35,17 @@ def integer(value, low, high, name):
 
 def configuration(data):
     require(isinstance(data, dict), "Expected a configuration object.")
-    cfg = {"redraw": False, "rest": 0, **data}
+    cfg = {"redraw": False, "rest": 0, "physics_mode": profiles.DEFAULT, **data}
+    require(cfg["physics_mode"] in profiles.MODES, "physics_mode must be gameplay or research.")
+    changes = {}
+    if "physics_overrides" in cfg:
+        changes = profiles.normalize(cfg["physics_mode"], cfg.pop("physics_overrides"))
     source = "example" if "example" in cfg else "pd"
     if cfg["redraw"] is True:
         if "walk" in cfg:
             require(type(cfg["walk"]) is dict, "walk must be an object.")
         cfg["walk"] = options(cfg.get("walk"))
-    require(set(cfg) == {"protocol", source, "seed", "redraw", "rest", "actions"} | ({"walk"} if cfg["redraw"] else set())
+    require(set(cfg) == {"protocol", source, "seed", "redraw", "rest", "actions", "physics_mode"} | ({"walk"} if cfg["redraw"] else set())
             and cfg["protocol"] == SCHEMA, "Use free-mode/1, one source, seed and actions.")
     integer(cfg["seed"], 0, 2**32-1, "seed")
     integer(cfg["rest"], 0, 180, "rest")
@@ -66,13 +71,16 @@ def configuration(data):
             require(isinstance(delta, list) and len(delta) == 2 and
                     all(type(d) in (int, float) and isfinite(d) and abs(d) <= 50 for d in delta),
                     "Drag delta must be two finite values within ±50.")
+    if changes:
+        cfg["physics_overrides"] = changes
     return cfg
 
 
 def runtime():
     digest = sha256()
     for path in sorted([*ROOT.glob("*.gd"), ROOT / "board.tscn", ROOT / "project.godot",
-                        ROOT / "cord.gdshader", ROOT / "requirements.txt", *ROOT.glob("*.py"),
+                        ROOT / "cord.gdshader", ROOT / "requirements.txt", profiles.FILE,
+                        profiles.SCHEMA_FILE, *ROOT.glob("*.py"),
                         *ROOT.glob("router/*.py")]):
         if path.name.startswith("test_"):
             continue
@@ -122,7 +130,7 @@ def audit(trace):
     require(isinstance(trace, dict) and trace.get("schema") == SCHEMA, "Unknown trace schema.")
     require(configuration(trace.get("config")) == trace["config"], "Incomplete replay configuration.")
     audit_walk(trace)
-    validate(trace)
+    validate(trace, require_profile=True)
     require(trace["hz"] == 60 and trace["physics"] == "JoltPhysicsServer3D", "Expected 60 Hz Jolt.")
     for state in [trace["initial"]] + [s["state"] for s in trace["steps"]]:
         available = state["available"]
@@ -141,7 +149,7 @@ def compare(a, b):
     """Replay from inputs. No saved transform is injected into the game."""
     audit(a)
     audit(b)
-    for field in ("config", "runtime", "engine", "physics", "hz", "source_pd", "pd", "anchors", "moves"):
+    for field in ("config", "runtime", "engine", "physics_profile", "physics", "hz", "source_pd", "pd", "anchors", "moves"):
         require(a[field] == b[field], f"Different {field}.")
     for field in ("certificate", "row_ids", "next_id", "attempt"):
         require(a.get(field) == b.get(field), f"Different {field}.")

@@ -1,9 +1,14 @@
 """Hand-built polygons with two opposite turns, independent of the router."""
 from copy import deepcopy
 from math import cos, sin, tau
+from pathlib import Path
+import sys
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from observer import validate
+import profiles
+from profiles import profile
 
 
 def snapshot(flips=(), seam=False):
@@ -97,6 +102,107 @@ class ObserverTests(unittest.TestCase):
         trace["steps"][1]["state"] = deepcopy(state)
         trace["steps"][3]["state"] = dict(snapshot([0, 1]), swaps=1)
         with self.assertRaisesRegex(ValueError, "unrequested"):
+            validate(trace)
+
+    def test_custom_link_and_gap_on_action_boundaries(self):
+        trace = experiment()
+        trace["initial"]["bodies"][2][2] = 2.5
+        validate(trace)
+        changes = {"guard_max_link": 1.3}
+        trace["config"].update(physics_mode="research", physics_overrides=changes)
+        trace["physics_profile"] = profile("research", changes)
+        with self.assertRaisesRegex(ValueError, "link"):
+            validate(trace)
+
+        trace = experiment()
+        action = dict(op="wait", ticks=48)
+        end = snapshot()
+        end["bodies"][14][2] = 1.4
+        end["crossings"][0]["gap"] = -0.4
+        trace["config"]["actions"] = [action]
+        trace["steps"][0].update(action=action, state=end)
+        trace["metrics"]["swaps"] = 0
+        validate(trace)
+        changes = {"guard_gap": 0.5, "guard_rollback": 1}
+        trace["config"].update(physics_mode="gameplay", physics_overrides=changes)
+        trace["physics_profile"] = profile("gameplay", changes)
+        with self.assertRaisesRegex(ValueError, "geometry"):
+            validate(trace)
+
+    def test_gameplay_guard_switch_is_derived_and_verified(self):
+        for enabled in (0, 1):
+            value = profile("gameplay", {"guard_rollback": enabled})
+            self.assertIs(value["parameters"]["guard_single_flip"], bool(enabled))
+            self.assertEqual(profiles.overrides(value), {"guard_rollback": 1} if enabled else {})
+            self.assertEqual(profiles.validation_level(value), "strict" if enabled else "observational")
+            value["parameters"]["guard_single_flip"] = not enabled
+            with self.assertRaises(ValueError):
+                profiles.overrides(value)
+        for mode, changes in (("research", {"guard_rollback": 0}), ("gameplay", {"guard_rollback": True}),
+                              ("gameplay", {"guard_single_flip": 1}), ("gameplay", {"guard_rollback": 2})):
+            with self.subTest(mode=mode, changes=changes), self.assertRaises(ValueError):
+                profile(mode, changes)
+
+    def test_observational_transitions_still_require_real_measurements(self):
+        trace = experiment()
+        trace["config"]["physics_mode"] = "gameplay"
+        trace["physics_profile"] = profile("gameplay")
+        step = trace["steps"][0]
+        # Observed two simultaneous flips and a reassigned crossing ID.
+        step["state"] = dict(snapshot([0, 1]), swaps=1)
+        step["state"]["crossings"][1]["id"] = 9
+        validate(trace)
+        self.assert_strict_rejection(trace)
+        step["state"]["crossings"][1]["gap"] = 0.5
+        with self.assertRaisesRegex(ValueError, "geometry"):
+            validate(trace)
+        step["state"] = snapshot()
+        step["ok"] = False
+        trace["metrics"]["swaps"] = 0
+        step["state"]["bodies"][2][2] += 0.2
+        validate(trace)
+        self.assert_strict_rejection(trace)
+        step["state"]["bodies"][2][2] = 5.0
+        step["state"]["bodies"][14][2] = 1.1
+        step["state"]["crossings"][0]["gap"] = -0.1
+        validate(trace)
+        self.assert_strict_rejection(trace)
+        step["state"]["swaps"] = 1
+        with self.assertRaisesRegex(ValueError, "swap count"):
+            validate(trace)
+        step["state"]["swaps"] = 0
+        step["state"]["bodies"][2][2] = float("inf")
+        with self.assertRaisesRegex(ValueError, "finite"):
+            validate(trace)
+
+    def assert_strict_rejection(self, trace):
+        for mode, changes in (("research", {}), ("gameplay", {"guard_rollback": 1})):
+            check = deepcopy(trace)
+            check["config"].update(physics_mode=mode, physics_overrides=changes)
+            check["physics_profile"] = profile(mode, changes)
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                validate(check)
+
+    def test_profiled_completion(self):
+        square = [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]]
+        state = dict(bodies=square, clear_ticks=1, swaps=0, crossings=[])
+        trace = dict(config=dict(actions=[]), pd=[], anchors=[], steps=[], initial=state,
+                     metrics=dict(steps=0, swaps=0, ticks=0, completed=False))
+        validate(trace)
+        trace["config"]["physics_mode"] = "research"
+        trace["physics_profile"] = profile("research")
+        validate(trace)
+        trace["config"]["physics_mode"] = "gameplay"
+        trace["physics_profile"] = profile("gameplay")
+        with self.assertRaisesRegex(ValueError, "metrics"):
+            validate(trace)
+        trace["metrics"]["completed"] = True
+        validate(trace)
+        square[0][2] = 1.25
+        with self.assertRaisesRegex(ValueError, "floor"):
+            validate(trace)
+        trace["physics_profile"]["parameters"]["clear_tolerance"] = 2
+        with self.assertRaisesRegex(ValueError, "profile"):
             validate(trace)
 
     def test_clear_dwell(self):

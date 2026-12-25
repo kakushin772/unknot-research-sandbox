@@ -73,13 +73,14 @@ def _project(points):
         active.append((right, k))
 
 
-def _observe(state, n, swaps):
+def _observe(state, n, swaps, params, gameplay, strict):
     points = _array(state["bodies"], n)
     for point in points:
         for coordinate in _array(point, 3):
             _number(coordinate)
-    _check(all(0 < dist(points[i-1], point) < 1.65 + EPS
-               for i, point in enumerate(points)), "broken or collapsed link")
+    if strict:
+        _check(all(0 < dist(points[i-1], point) < params["guard_max_link"] + EPS
+                   for i, point in enumerate(points)), "broken or collapsed link")
     _check(_index(state["swaps"]) == swaps, "wrong swap count")
     claims = _array(state["crossings"])
     measured = sorted(_project(points))
@@ -89,12 +90,16 @@ def _observe(state, n, swaps):
     for h, claim in zip(measured, ordered):
         key = _index(claim["id"])
         _check(key not in hits and 0 <= claim["a"] < claim["b"] < n, "bad crossing identity")
-        _check(_number(claim["turn"]) == h.turn and abs(h.gap) >= 0.25 - EPS and
+        _check(_number(claim["turn"]) == h.turn and
+               (not strict or abs(h.gap) >= params["guard_gap"] - EPS) and
                all(abs(_number(claim[k]) - getattr(h, k)) <= EPS for k in ("a", "b", "gap")),
                f"crossing {key} disagrees with geometry")
         hits[key] = h
     clear = _index(state["clear_ticks"])
     _check(not hits or clear == 0, "clear counter with crossings")
+    if gameplay and clear:
+        _check(all(abs(p[2] - params["clear_center_z"]) <= params["clear_tolerance"] for p in points),
+               "Gameplay completion above the floor")
     return hits, clear
 
 
@@ -164,14 +169,26 @@ def _swap(before, after, target, n):
         _check(flipped == (key == target), f"unexpected depth change at crossing {key}")
 
 
-def _audit(trace):
-    actions = _array(trace["config"]["actions"])
+def _audit(trace, require_profile):
+    config = trace["config"]
+    if require_profile or "physics_profile" in trace or {"physics_mode", "physics_overrides"}.intersection(config):
+        from profiles import validate_config, validation_level
+        profile = validate_config(trace.get("physics_profile"), config)
+        params, gameplay = profile["parameters"], profile["mode"] == "gameplay"
+        strict = validation_level(profile) == "strict"
+    else:
+        # Historical, unprofiled observations use the original research guards.
+        params = {"guard_max_link": 1.65, "guard_gap": 0.25, "clear_ticks": 30}
+        gameplay = False
+        strict = True
+    actions = _array(config["actions"])
     steps = _array(trace["steps"], len(actions))
     previous = trace["initial"]
     n = len(_array(previous["bodies"]))
     _check(4 <= n <= 1280, "invalid body count")
     swaps = ticks = 0
-    before, clear = _observe(previous, n, swaps)
+    # Frame zero was admitted by the same signed PD and geometry checks in both modes.
+    before, clear = _observe(previous, n, swaps, params, gameplay, strict=True)
     ids = trace.get("row_ids", list(range(len(trace["pd"]))))
     _check(len(ids) == len(before) and set(ids) == set(before), "wrong persistent crossing IDs")
     _initial(trace["pd"], trace["anchors"], {i: before[key] for i, key in enumerate(ids)}, n)
@@ -195,33 +212,35 @@ def _audit(trace):
             _check(not ok or elapsed > 0, "zero-tick success")
             ticks += elapsed
             state = step["state"]
-            after, dwell = _observe(state, n, swaps)
+            after, dwell = _observe(state, n, swaps, params, gameplay, strict)
             _check(dwell <= clear + elapsed, "impossible clear counter")
-            _check(all(k > highest for k in after.keys() - before.keys()), "reused crossing ID")
-            if ok and op == "swap":
-                _swap(before, after, target, n)
-            else:
-                if not ok:
-                    _check(before.keys() == after.keys() and
-                           all(dist(p, q) <= 0.05 for p, q in zip(previous["bodies"], state["bodies"])),
-                           "rejected action was not rolled back")
-                for key in before.keys() & after.keys():
-                    old, new = before[key], after[key]
-                    _check(old.turn * old.gap * new.turn * new.gap > 0,
-                           f"unrequested depth change at crossing {key}")
-            highest = max(highest, max(after, default=-1))
+            if strict:
+                _check(all(k > highest for k in after.keys() - before.keys()), "reused crossing ID")
+                if ok and op == "swap":
+                    _swap(before, after, target, n)
+                else:
+                    if not ok:
+                        _check(before.keys() == after.keys() and
+                               all(dist(p, q) <= 0.05 for p, q in zip(previous["bodies"], state["bodies"])),
+                               "rejected action was not rolled back")
+                    for key in before.keys() & after.keys():
+                        old, new = before[key], after[key]
+                        _check(old.turn * old.gap * new.turn * new.gap > 0,
+                               f"unrequested depth change at crossing {key}")
+                highest = max(highest, max(after, default=-1))
             previous, before, clear = state, after, dwell
         except ValueError as exc:
             raise ValueError(f"step {i}: {exc}") from exc
     metrics = trace["metrics"]
+    passed = not before and clear >= params["clear_ticks"]
     _check(_index(metrics["steps"]) == len(steps) and _index(metrics["swaps"]) == swaps
            and _index(metrics["ticks"]) == ticks and
-           metrics["completed"] is (not before and clear >= 30), "wrong metrics")
+           metrics["completed"] is passed, "wrong metrics")
 
 
-def validate(trace: dict) -> None:
-    """Raise ValueError on malformed or inconsistent experiment evidence."""
+def validate(trace: dict, *, require_profile=False) -> None:
+    """Check observations and counts. Enforce protected transitions only with guards enabled."""
     try:
-        _audit(trace)
+        _audit(trace, require_profile)
     except (KeyError, TypeError, IndexError, OverflowError, AttributeError) as exc:
         raise ValueError(f"malformed trace ({type(exc).__name__})") from exc
