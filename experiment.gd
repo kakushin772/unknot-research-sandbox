@@ -109,6 +109,9 @@ func run(owner, benchmark: bool) -> void:
 		if not board.last_load_ok:
 			fail(board.message.text)
 			return
+	if not board.recorder.begin(true,cfg):
+		fail(board.recorder.last_error)
+		return
 	var report := {"engine":Engine.get_version_info().string,"physics":PhysicsServer3D.get_class(),
 		"hz":Engine.physics_ticks_per_second,"source_pd":source,"pd":board.layout.pd,
 		"anchors":board.layout.anchors,"moves":board.layout.moves,"attempt":board.layout.attempt,
@@ -118,6 +121,7 @@ func run(owner, benchmark: bool) -> void:
 	var start := Engine.get_physics_frames()
 	for request in cfg.actions:
 		var frame := Engine.get_physics_frames()
+		board.recorder.note({"kind":"request","action":request})
 		var result := await perform(request)
 		if not healthy:
 			fail(result.reason)
@@ -129,12 +133,17 @@ func run(owner, benchmark: bool) -> void:
 				fail("Guard rejected motion during rest.")
 				return
 		result.ticks = Engine.get_physics_frames()-frame
+		board.recorder.result(request.op,result.ok,result.reason,false,request)
 		result.state = observe()
 		report.steps.append(result)
 	var ticks := Engine.get_physics_frames()-start
 	report.metrics = {"steps":report.steps.size(),"swaps":board.rope.swaps,
 		"completed":board.rope.clear_ticks >= 30,"ticks":ticks,
 		"simulation_s":float(ticks)/report.hz,"wall_ms":(Time.get_ticks_usec()-timer)/1000.0}
+	if not board.recorder.finish("experiment"):
+		fail(board.recorder.last_error)
+		return
+	report.recording_ids = board.recorder.saved
 	var file := FileAccess.open("res://.godot/native.json",FileAccess.WRITE)
 	if not file:
 		fail("Cannot write native trace.")

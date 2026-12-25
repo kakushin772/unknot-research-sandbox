@@ -18,11 +18,13 @@ var previous := PackedVector3Array()
 var safe_pose: Array[Transform3D] = []
 var deadline := 0
 var selected := -1
+var last_target := -1
 var checkpoint := {}
 var last_ok := false
 var reason := ""
 var violations := 0
 signal finished(ok: bool, detail: String)
+signal sampled
 
 func build(points: Array, anchors: Array, row_ids: Array, cursor: int) -> bool:
 	var sphere := SphereShape3D.new()
@@ -148,6 +150,10 @@ func release() -> void:
 	deadline = SETTLE
 
 func _physics_process(_delta: float) -> void:
+	solve_tick()
+	sampled.emit()
+
+func solve_tick() -> void:
 	var now := positions()
 	var pairs := []
 	var changed := previous != now
@@ -194,6 +200,7 @@ func _physics_process(_delta: float) -> void:
 func try_swap(pos: Vector2, tolerance: float) -> void:
 	if not checkpoint.is_empty(): return
 	selected = -1
+	last_target = -1
 	var best := tolerance
 	var second := INF
 	for i in hits.size():
@@ -211,6 +218,7 @@ func try_swap(pos: Vector2, tolerance: float) -> void:
 	swapping = true
 	last_ok = false
 	var h: Dictionary = hits[selected]
+	last_target = h.id
 	for i in bodies.size():
 		var da := Diagram.distance_on_ring(h.a,i,bodies.size())
 		var db := Diagram.distance_on_ring(h.b,i,bodies.size())

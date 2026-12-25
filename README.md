@@ -84,6 +84,37 @@ numbering. Sampling is bounded and nonuniform. The UI may pause while
 routing. A valid diagram can have no permitted move or no safe layout.
 At the cap try a reduction or R3 if available.
 
+## Native recordings
+
+Play normally or supply actions with `--run`. Both paths automatically save
+60 Hz recordings in **recordings/** inside the project. Keep that folder
+private. A clip includes the diagram, inputs and rope motion. It does not
+capture the desktop, microphone or camera. No model or network is involved.
+
+- **Save** shows the running time and closes a clip immediately. A successful
+  load, retry, opening **Recordings**, normal exit or 30 seconds of idle
+  time also closes it. After a manual save, idle cutoff or return to play,
+  the next pointer action starts a separate continuation.
+- Open **Recordings** to pause the live board. Select a timestamped
+  **Player** or **Agent** entry. Double-click to play. Drag the timeline
+  to inspect any recorded physics tick. **Back to game** restores the
+  paused rope and camera.
+- **Export data** validates the clip and creates nine research files under
+  **recordings/exports/**. Existing files are never overwritten. See
+  [the recording specification](METHOD.md#native-recordings) for units,
+  privacy, volume limits and the distinction between viewing and rerunning.
+
+| Control | Effect |
+| --- | --- |
+| Space | Play or pause |
+| Left / Right | Step one physics tick in either direction |
+| Shift + Left / Right | Move one second |
+| Home / End | First or last frame |
+| Page Up / Page Down | Previous or next recorded event |
+| Minus / Equals | Change rate through 0.25×, 0.5×, 1×, 2× and 4× |
+| Up / Down | Switch clips |
+| I / E / Esc | Toggle crossing IDs, export data or return to play |
+
 ## Record and reproduce an experiment
 
 ```powershell
@@ -91,6 +122,27 @@ At the cap try a reduction or R3 if available.
 & '.\Play Free Mode Sandbox.cmd' --verify .godot\run.json
 & '.\Play Free Mode Sandbox.cmd' --replay .godot\run.json
 ```
+
+Every `--run` also writes permanent clip IDs to the trace. To inspect the
+first clip from this example, use the following commands in PowerShell.
+
+```powershell
+$game = '.\Play Free Mode Sandbox.cmd'
+$clip = (Get-Content -Raw .godot\run.json | ConvertFrom-Json).recording_ids[0]
+& $game --recordings
+& $game --inspect $clip
+& $game --watch $clip
+& $game --export $clip
+& $game --resimulate $clip
+```
+
+Close the viewer window before continuing. `--watch` reads the saved frames.
+`--resimulate` executes the inputs in a fresh solver and compares **all**
+physics samples. It requires the matching runtime and a complete clip
+from the settled starting PD. It writes a new local recording. An agent
+rerun also replaces the current scratch trace. Export and viewing remain
+available for continuation clips. A trace created with an earlier version
+of the sandbox needs the matching source revision to rerun.
 
 [walk.json](walk.json) performs a 32-step certified walk, then requests a
 Swap, drag and wait. [example.json](example.json) skips the walk and
@@ -107,9 +159,14 @@ There are no model calls, strategy rules, commercial levels or uploads.
 ```powershell
 .\.venv\Scripts\python.exe -B -m unittest discover -s router -v
 .\.venv\Scripts\python.exe -B review.py --window
+.\.venv\Scripts\python.exe -B review_recordings.py
 ```
 
-The second command includes the first suite, twenty consecutive switches,
+The last command exercises recording, scrubbing, export and fresh
+all-frame comparisons through the Windows launcher. It creates synthetic
+clips. Use a separate source checkout to keep test sessions out of a
+personal library. The second command includes the first suite, twenty
+consecutive switches,
 fast drags, a controlled mid-tick collision, native action and redraw
 replays, bidirectional move round trips,
 and rendered idle and dragging frame-rate samples. For the longer live

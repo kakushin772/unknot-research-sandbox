@@ -9,6 +9,12 @@ const MINT := Color("#74ebc9")
 
 const DRIVER_DEVICE := 8501
 var automatic := false
+var recorder = preload("res://recorder.gd").new()
+var theater
+var library_button: Button
+var save_button: Button
+var replay_header := {}
+var startup_world: World3D
 var camera := Camera3D.new()
 var rope
 var python: String
@@ -37,12 +43,17 @@ var last_load_ok := false
 var seed_rng := RandomNumberGenerator.new()
 
 func _ready() -> void:
+	startup_world = get_world_3d()
 	var args := OS.get_cmdline_user_args()
 	if args.is_empty() or Engine.get_version_info().hex >> 8 != 0x0403 or not ClassDB.class_exists("JoltPinJoint3D"):
 		printerr("Use Play Free Mode Sandbox.cmd with Godot 4.3 and Jolt.")
 		get_tree().quit(2)
 		return
-	automatic = args.size() > 1
+	automatic = args.size() > 1 and not args.has("--watch")
+	var mode := ""
+	if not automatic or args.has("--record-check") or args.has("--resimulate") or args.has("--benchmark"): mode = "player"
+	if args.has("--experiment") and OS.get_environment("KNOT_ARCHIVE") == "1": mode = "agent"
+	recorder.setup(self,mode)
 	python = args[0]
 	seed_rng.randomize()
 	camera.projection = Camera3D.PROJECTION_ORTHOGONAL
@@ -57,7 +68,16 @@ func _ready() -> void:
 	floor_body.position.z = -0.5
 	add_child(floor_body)
 	ui()
-	if args.has("--walk-check") or args.has("--stress"):
+	theater = preload("res://theater.gd").new()
+	add_child(theater)
+	theater.setup(self)
+	theater.closed.connect(after_library)
+	if args.has("--record-check") or args.has("--resimulate"):
+		await get_tree().process_frame
+		var check = load("res://record_check.gd").new()
+		if args.has("--record-check"): await check.run(self)
+		else: await check.resimulate(self,OS.get_environment("KNOT_TAPE"))
+	elif args.has("--walk-check") or args.has("--stress"):
 		await get_tree().process_frame
 		var survey = load("res://walk_check.gd").new()
 		await survey.run(self,args.has("--stress"))
@@ -70,7 +90,11 @@ func _ready() -> void:
 		var suite = load("res://check.gd").new()
 		await suite.run(self,args.has("--check-window"))
 	else:
+		if args.has("--watch"): recorder.enabled = false
 		await generate("example",5)
+		if args.has("--watch"):
+			recorder.enabled = true
+			open_library(OS.get_environment("KNOT_TAPE"))
 
 func style(bg: Color, radius := 8) -> StyleBoxFlat:
 	var box := StyleBoxFlat.new()
@@ -141,6 +165,7 @@ func ui() -> void:
 	seed_edit.max_length = 16
 	controls.add_child(seed_edit)
 	show_ids.text = "Row IDs"
+	show_ids.toggled.connect(func(on): recorder.note({"kind":"input","op":"labels","show":on}))
 	controls.add_child(show_ids)
 	var settings := HBoxContainer.new()
 	column.add_child(settings)
@@ -163,16 +188,51 @@ func ui() -> void:
 	overlay.add_child(markers)
 	markers.draw.connect(draw_ids)
 	redraw = button(column,"Same Knot, New Diagram",new_diagram)
-	retry = button(column,"Retry",reset)
+	var session := HBoxContainer.new()
+	column.add_child(session)
+	retry = button(session,"Retry",reset)
+	save_button = button(session,"Save clip",save_clip)
+	library_button = button(session,"Recordings",open_library)
+	save_button.tooltip_text = "Finish this recording. Recording resumes on the next input."
+	library_button.tooltip_text = "Save, pause the live game and browse local recordings."
 	column.add_child(HSeparator.new())
 	label("Drag to move    /    Right click to swap\nWheel to zoom    /    Middle click to fit",15,MUTED)
 	column.add_child(stats)
 	stats.modulate = MINT
+	stats.add_theme_font_size_override("font_size",14)
 	column.add_child(message)
 	message.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	message.add_theme_font_size_override("font_size",14)
 	message.modulate = MUTED
 	refresh("Choose an example or paste a diagram.")
+
+func record_status() -> void:
+	if save_button == null: return
+	save_button.disabled = busy or recorder.writer == null
+	if not recorder.last_error.is_empty():
+		save_button.text = "REC off"
+		save_button.tooltip_text = recorder.last_error
+		message.text = "Recording stopped. " + recorder.last_error
+	elif recorder.writer != null:
+		var seconds := int(recorder.writer.frame_count / 60.0)
+		save_button.text = "Save %02d:%02d" % [int(seconds/60.0),seconds%60]
+	else:
+		save_button.text = "Auto REC"
+
+func save_clip() -> void:
+	if busy or not is_instance_valid(rope) or rope.held >= 0: return
+	if recorder.finish("save"):
+		refresh("Saved locally. The next move starts a new clip.")
+
+func open_library(key := "") -> void:
+	if busy or (is_instance_valid(rope) and rope.held >= 0): return
+	recorder.finish("library")
+	editor.release_focus()
+	theater.show_library(key)
+
+func after_library() -> void:
+	recorder.last_error = ""
+	refresh("Live board restored. Move the rope to record.")
 
 func new_diagram() -> void:
 	var raw := seed_edit.text.strip_edges()
@@ -205,6 +265,7 @@ func refresh(text: String) -> void:
 	for b in buttons: b.disabled = busy
 	retry.disabled = busy or layout.is_empty()
 	redraw.disabled = retry.disabled
+	record_status()
 	seed_edit.editable = not busy
 	steps.editable = not busy
 	maximum.editable = not busy
@@ -255,6 +316,11 @@ func generate(action: String, value := 0, settings := {}) -> void:
 	if action == "redraw":
 		note = "%d verified moves   /   " % result.moves.size() + " ".join(result.moves.slice(0,7))
 		if result.moves.size() > 7: note += " …"
+	result.source_pd = layout.pd if action == "redraw" else result.pd
+	result.walk = settings if action == "redraw" else null
+	if not replay_header.is_empty():
+		result.row_ids = replay_header.row_ids.map(func(i): return int(i))
+		result.next_id = int(replay_header.next_id)
 	await spawn_rope(result,note)
 
 func reset() -> void:
@@ -266,13 +332,16 @@ func spawn_rope(result: Dictionary, note: String) -> void:
 	var old := layout
 	var old_violations: int = rope.violations if is_instance_valid(rope) else 0
 	var state: Dictionary = rope.snapshot() if is_instance_valid(rope) else {}
+	recorder.finish("change")
 	last_load_ok = false
 	loading = true
 	refresh("Checking settled crossings…")
 	var valid := install(result)
 	if valid:
-		for i in 90: await get_tree().physics_frame
+		var start := Engine.get_physics_frames()
+		for i in int(replay_header.get("warmup",90)): await get_tree().physics_frame
 		await get_tree().process_frame
+		recorder.warmup = Engine.get_physics_frames()-start
 		valid = rope.violations == 0 and Diagram.matches(layout.pd,rope.hits,rope.bodies.size(),layout.row_ids)
 	if not valid:
 		printerr("Signed check failed rows=",layout.pd.size()," projected=",rope.hits.size()," guard=",rope.violations," ",rope.reason)
@@ -289,15 +358,25 @@ func spawn_rope(result: Dictionary, note: String) -> void:
 		last_load_ok = true
 	loading = false
 	busy = false
+	if last_load_ok and recorder.source == "player": recorder.begin(true)
 	refresh(note)
 
 func install(result: Dictionary) -> bool:
 	layout = result
 	if is_instance_valid(rope): rope.free()
+	# Reusing a Jolt space after a switch recycles body indices. The same
+	# PD can then settle differently from a fresh launch before input 0.
+	# Each installation starts with a fresh space, floor and joint order.
+	# Keep the old scenario alive until the renderer detaches the viewport.
+	var prior_world := get_world_3d()
+	get_viewport().world_3d = World3D.new()
+	camera.make_current()
+	prior_world = null
 	rope = Rope.new()
 	add_child(rope)
 	var ok: bool = rope.build(layout.points,layout.anchors,layout.row_ids,layout.next_id)
 	rope.finished.connect(on_finished)
+	rope.sampled.connect(recorder.sample)
 	var extent := Vector2(12,10)
 	for v in layout.points:
 		extent.x = maxf(extent.x,absf(v[0]))
@@ -314,14 +393,16 @@ func set_view(scale_factor: float, cursor: Vector2) -> void:
 	camera.size = 720.0/ppm
 	camera.position = Vector3(focus.x+(640.0-CENTER.x)/ppm,-focus.y,40)
 
-func on_finished(_ok: bool, detail: String) -> void:
+func on_finished(ok: bool, detail: String) -> void:
 	if loading: return
+	recorder.settled(ok,detail)
 	busy = false
 	refresh(detail)
 
 func release_drag() -> void:
 	if is_instance_valid(rope) and rope.held >= 0:
 		busy = true
+		recorder.input("release")
 		refresh("Settling…")
 		rope.release()
 
@@ -332,14 +413,17 @@ func pick(pos: Vector2) -> int:
 	return rope.bodies.find(hit.get("collider"))
 
 func _unhandled_input(event: InputEvent) -> void:
-	if busy or not is_instance_valid(rope) or not event is InputEventMouse: return
+	if busy or not is_instance_valid(rope) or not event is InputEventMouse or (theater and theater.visible): return
 	var pos: Vector2 = event.position
 	if event is InputEventMouseMotion:
 		if rope.held >= 0:
+			recorder.input("move",pos)
 			rope.target = focus + (pos.clamp(Vector2(394,18),Vector2(1262,702))-CENTER)/ppm
 		return
 	if not event is InputEventMouseButton or not event.pressed: return
 	if rope.held >= 0: return
+	if event.button_index not in [MOUSE_BUTTON_LEFT,MOUSE_BUTTON_RIGHT,MOUSE_BUTTON_MIDDLE,MOUSE_BUTTON_WHEEL_UP,MOUSE_BUTTON_WHEEL_DOWN]: return
+	recorder.input("press",pos,event.button_index)
 	if event.button_index == MOUSE_BUTTON_WHEEL_UP:
 		set_view(ppm*1.3,pos)
 	elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
@@ -353,9 +437,13 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event.button_index == MOUSE_BUTTON_LEFT:
 		var index := pick(pos)
 		if index >= 0:
+			recorder.body = index
 			rope.grab(index,focus+(pos-CENTER)/ppm)
+		else:
+			recorder.settled(false,"No visible strand.")
 
 func _input(event: InputEvent) -> void:
+	if theater and theater.visible: return
 	if automatic and event.device != DRIVER_DEVICE:
 		get_viewport().set_input_as_handled()
 		return
@@ -363,5 +451,15 @@ func _input(event: InputEvent) -> void:
 		release_drag()
 
 func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST and recorder != null:
+		recorder.finish("quit")
 	if not automatic and what == NOTIFICATION_WM_WINDOW_FOCUS_OUT and is_instance_valid(rope):
 		release_drag()
+
+func _exit_tree() -> void:
+	if recorder.writer != null and is_instance_valid(rope): recorder.finish("quit")
+	# Detach our last scenario while the root viewport still has its original owner.
+	var prior_world := get_world_3d()
+	if startup_world != null and prior_world != startup_world:
+		get_viewport().world_3d = startup_world
+	prior_world = null

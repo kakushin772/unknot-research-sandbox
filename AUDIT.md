@@ -156,11 +156,20 @@ remain in the notices file.
 
 ## Local data boundaries
 
-Startup verifies a local ZIP and does not download packages. The app runs a
-fixed Python worker. Input is written briefly to an isolated per-process
+The recording writer, viewer and export tools use Godot and the Python
+standard library. They introduce no new dependencies, font or media files.
+Synthetic tests are generated locally. There is no recorded session in
+the source distribution.
+
+Startup verifies a local ZIP and does not download packages. The app runs
+the local layout worker and, on request, the recording exporter. Input is written briefly to an isolated per-process
 request file under .godot and removed after the worker returns. Interruptions
 can leave files behind. Experiment settings, raw traces, logs and test screenshots under .godot are local.
-They can contain the entire submitted diagram and action history.
+The ignored recordings/ folder is independent of .godot. It contains
+per-clip data and any requested exports and can outlive the engine cache.
+These files can contain the submitted diagram, precise timestamps, pointer
+coordinates, input history and experimental outcomes. Do not force-add
+them to Git. Confirm appropriate consent before sharing research records.
 Do not distribute a working directory, cache, logs, screenshots, runtime
 environment or private test material. Review the committed file list and
 history, then package tracked source only if approved. No network client,

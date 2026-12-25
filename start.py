@@ -67,10 +67,35 @@ def main():
     import protocol
     argv = sys.argv[1:]
     mode = argv[0] if argv else ""
+    expected = None
+    if mode in ("--recordings", "--inspect", "--export", "--watch", "--resimulate"):
+        import recording
+        if len(argv) != (1 if mode == "--recordings" else 2):
+            raise ValueError("Use --recordings or supply one local recording ID.")
+        if mode == "--recordings":
+            print(json.dumps(recording.catalog(), indent=2))
+            return 0
+        key = argv[1]
+        if mode == "--inspect":
+            print(json.dumps(recording.verify(key), indent=2))
+            return 0
+        if mode == "--export":
+            print(recording.export(key))
+            return 0
+        meta = recording.metadata(key)
+        if mode == "--resimulate":
+            recording.verify(key)
+            if not meta["initial"] or meta["end_reason"] == "segment":
+                raise ValueError("Continuation or split clip. Use --watch for exact state playback.")
+            if meta["runtime"] != protocol.runtime():
+                raise ValueError("Recording source or dependencies differ. Use --watch instead.")
+            expected = key
+            if meta["source"] == "agent":
+                mode = "--run"
     experiment = mode in ("--run", "--verify", "--replay")
-    if experiment and len(argv) != 2 or not experiment and argv not in (
-            [], ["--check"], ["--check-window"], ["--benchmark"], ["--walk-check"], ["--stress"]):
-        raise SystemExit("Use --check, --check-window, --walk-check, --stress, --benchmark, --run CONFIG, --verify TRACE or --replay TRACE.")
+    if (experiment and len(argv) != 2) or (not experiment and mode not in ("--watch", "--resimulate") and argv not in (
+            [], ["--check"], ["--check-window"], ["--benchmark"], ["--walk-check"], ["--stress"], ["--record-check"])):
+        raise SystemExit("Use --recordings, --inspect ID, --export ID, --watch ID, --resimulate ID, --record-check, --check, --check-window, --walk-check, --stress, --benchmark, --run CONFIG, --verify TRACE or --replay TRACE.")
     godot, cache = prepare()
     private = cache / "local-user"
     private.mkdir(exist_ok=True)
@@ -78,16 +103,21 @@ def main():
                PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
     for name in ("PYTHONPATH", "FREE_MODE_CONFIG", "KNOT_CHECK_FILE"):
         env.pop(name, None)
+    env["KNOT_RUNTIME"] = json.dumps(protocol.runtime(), separators=(",", ":"))
+    env["KNOT_ARCHIVE"] = "1" if mode == "--run" else "0"
+    env["KNOT_TAPE"] = key if mode in ("--watch", "--resimulate") else ""
     args = [godot, "--path", str(ROOT), "--audio-driver", "Dummy",
             "--log-file", str(cache / "session.log")]
-    if mode in ("--check", "--run", "--verify", "--walk-check", "--stress"):
+    if mode in ("--check", "--run", "--verify", "--walk-check", "--stress", "--resimulate"):
         args.append("--headless")
     else:
         args.extend(["--windowed", "--resolution", "1280x720"])
     if experiment:
         path = Path(argv[1]).resolve()
         original = None
-        if mode == "--run":
+        if expected:
+            config = protocol.configuration(json.loads(meta["config_json"]))
+        elif mode == "--run":
             config = protocol.configuration(protocol.read_json(path, 65536))
         else:
             original = protocol.read_json(path, 16 * 1024**2)
@@ -104,6 +134,8 @@ def main():
         if path in {target.resolve(), (cache / "native.json").resolve()}:
             raise ValueError("Keep input separate from generated output.")
         args.extend(["--fixed-fps", "60", "--quit-after", "36000"])
+    elif mode in ("--resimulate", "--record-check"):
+        args.extend(["--fixed-fps", "60", "--quit-after", "1000000" if expected else "4000"])
     elif mode in ("--walk-check", "--stress"):
         args.extend(["--fixed-fps", "60", "--quit-after", "65000"])
     elif mode in ("--check", "--check-window"):
@@ -117,10 +149,12 @@ def main():
         code = subprocess.call(args, env=env, cwd=ROOT, timeout=300 if mode == "--benchmark" else None)
     except subprocess.TimeoutExpired:
         raise ValueError("Benchmark timed out.") from None
-    if code or not mode:
+    if code or not mode or mode == "--watch":
         return code
     log = (cache / "session.log").read_text(encoding="utf8", errors="replace")
-    marker = ("STRESS_RESULT passed=76 total=76 failures=0" if mode == "--stress" else
+    marker = ("RECORDER_RESULT ok" if mode == "--record-check" else
+              "RESIMULATED " if mode == "--resimulate" else
+              "STRESS_RESULT passed=76 total=76 failures=0" if mode == "--stress" else
               "WALK_RESULT passed=128 failures=0" if mode == "--walk-check" else
               "EXPERIMENT_RESULT " if experiment else "BENCHMARK_RESULT ok"
               if mode == "--benchmark" else "FREE_MODE_RESULT failures=0")
@@ -137,6 +171,16 @@ def main():
             print("REPLAY max_position_error=%.8f" % protocol.compare(original, trace))
         target.write_text(json.dumps(trace, allow_nan=False, separators=(",", ":")), encoding="utf8")
         print("AUDIT passed", target.relative_to(ROOT))
+        if mode == "--run":
+            if not trace.get("recording_ids"):
+                raise ValueError("The experiment produced no recording.")
+            print("ARCHIVED", *trace["recording_ids"])
+    if expected:
+        if experiment:
+            actual, = trace["recording_ids"]
+        else:
+            actual, = (line.split()[1] for line in log.splitlines() if line.startswith("RESIMULATED "))
+        print("FULL_FRAME_REPLAY", expected, actual, "max_position_error=%.8f" % recording.compare(expected, actual))
     return 0
 
 

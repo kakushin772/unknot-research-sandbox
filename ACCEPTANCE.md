@@ -1,138 +1,185 @@
-# Windows x64 acceptance · research candidate R4
+# R5 acceptance on Windows x64
 
-Validated on 25 December 2026. Godot 4.3 Mono 77dcf97d8, Godot
-Jolt 0.13.0-stable at 60 Hz, Python 3.12.14 and six pinned packages.
-[Distribution review](AUDIT.md) and [notices](THIRD_PARTY_NOTICES.md)
-cover a separate decision. These results concern the tested source and host.
+25 December 2026 · Godot 4.3 Mono 77dcf97d8 · Godot Jolt 0.13.0-stable
+at 60 Hz · Python 3.12.14 with the six pinned packages.
 
-## What the 64-row budget means
+All inputs were synthetic. The launcher ran from independent clean copies
+of the indexed source. No model service, human gameplay data or private
+diagrams were used. See the [method](METHOD.md#native-recordings) and
+[distribution review](AUDIT.md).
 
-The former limit of 24 was a layout and solver budget of 480 linked
-rigid bodies. The generator now accepts single-component PDs up to 64
-rows with up to 1,280 bodies. The generated 64-row example uses 1,166.
-The budget limits resource use and keeps the tested chain within the
-play area. It is not a mathematical limit of Spherogram. A smaller but
-awkward input can still exceed the geometric limits.
+## Native recordings
 
-Large layouts can use an outer-face construction. A spatial filter
-reduces unnecessary segment checks. The game shares swept XY bounds
-between collision and intersection checks and narrows the search for
-matching crossing IDs along the closed rope. The game continues to check
-motion at the configured physics tick rate. The player can zoom around the
-cursor and return to the fitted view.
+The recording review produced 15 distinct clips in a fresh library.
+Three agent trials and five player clips survived restarts. The other
+seven clips came from fresh input reruns. The driver supplied player
+input to a rendered game window. The agent used the local JSON interface.
 
-## Certified randomization
+| Initial trial | Physics samples including frame 0 | Maximum center error |
+| --- | ---: | ---: |
+| Agent, three crossings and a rejected target | 147 | 0 |
+| Agent, 32 certified moves then play | 147 | 0 |
+| Agent, 64 crossings and an occluded target | 147 | 0 |
+| Player, Swap, drag, miss, zoom and labels | 125 | 0 |
+| Player, retry and invalid import before idle close | 1,809 | 0 |
+| Player, four certified moves with seed 7 | 14 | 0 |
+| Player, 64 crossings after switching diagrams | 54 | 0 |
+| **Total** | **2,443** | **0** |
 
-We used the same four-step mixed policy, seeds 0–7 and generated examples
-22, 23 and 24 in R3.1 and R4, with the default cap of each version.
-R3.1 produced 8/24 accepted layouts. Its 23-row cases exhausted the
-layout budget and the 24-row source had no legal move. R4 produced
-24/24 accepted layouts on their first attempts. This comparison includes
-the larger allowed path range. It does not isolate any single optimization.
+Two distinct checks passed.
 
-| Sources | Seeds per source | Accepted layouts | Move certificates | Sum of within-source signed keys |
-| --- | ---: | ---: | ---: | ---: |
-| 3, 5, 10, 13 | 32 | 128/128 | 512 | 125 |
-| 22, 23, 24 | 8 | 24/24 | 96 | 24 |
-| 25, 32, 40, 47, 48, 56, 60, 62, 63 | 4 | 36/36 | 144 | 34 |
+- **Reading stored observations.** All 125 decoded samples in the
+  three-crossing window matched the corresponding live dictionaries
+  exactly. The check included bodies, crossings, counters, interaction,
+  camera and label settings. It exercised pause and resume, both step
+  directions, endpoint clamping, 0.25× through 4× and a timeline drag
+  to frame 90. The live rope stayed frozen while browsing. Switching
+  clips with different rope lengths and loading an agent clip worked.
+- **Running the inputs again.** New Jolt simulations reproduced all
+  2,443 samples within a 0.02 world-unit tolerance without feeding back
+  stored body positions. The comparator also checked signed crossing
+  identities, held bodies, guard stops, action results and counters.
+  A separate normal launch started the five-crossing board. Closing
+  its window saved 201 samples. Opening it via `--watch` created no
+  duplicate. Its fresh rerun also measured zero error.
 
-Each grid starts with seed 0. Every result matched a second draw, then
-the surveys matched in separate Python processes, including the digests
-of coordinates, anchors, moves, certificates, surviving IDs and attempt
-counts. Repetitions are possible. Four seeds at 63 rows produced two
-signed keys. The keys describe diagrams within a source knot. They do
-not count distinct knots.
+The remaining player clip was a five-frame continuation made
+with the Save button after leaving the library. It exported all nine
+files. The launcher declined to treat it as a complete initial trial.
+For the 125-sample clip, two exports created separate directories with
+byte-identical contents. The four CSV tables had 125 frame rows, 9,750
+body rows, 375 crossing rows and 30 event rows. Event payloads matched
+the JSONL data and metadata matched the original actions and metrics.
 
-[walk.json](walk.json) requests 32 certified moves from three crossings
-and covers all five move families. [walk24.json](walk24.json) requests
-one insertion from 23. [walk64.json](walk64.json) requests one from 63.
-Only the starting and final diagrams enter the physics scene. The walk
-certificate ends before any player Swap, which can change knot type.
+A separate 64-row agent trial used seed 7 and 24 waits of 300 ticks
+with 180 rest ticks each. At the 192 MiB threshold the recorder split
+into 11,420 and 102 samples. The independent reader validated both
+streams. The second volume linked to the first and its opening sample
+matched the previous final state. Removing that repeated boundary
+left 11,521 samples for 11,520 ticks.
 
-## Game and replay evidence
+### Failures found and corrected
 
-All three launcher suites returned zero. A clean checkout ran the
-Windows entry point for the full review. Separate checkouts ran the
-long grids. The test data were synthetic.
+After switching diagrams, a 64-row trial differed from a fresh start
+by 0.06401558 world units at frame 0. Each layout now gets a fresh
+physics space, so earlier body allocation order does not affect the new
+trial. The old render scenario stays alive through the viewport change.
+The original world is restored on exit. The repeated window test closed
+cleanly and the 64-row comparison returned zero error.
 
-- 41 Python tests passed. Cases include malformed and oversized PDs,
-  forged move evidence, chirality, exact survivor mappings, geometric
-  comparisons against exhaustive checks and cap behavior.
-- The headless and rendered checks each switched examples 20 times.
-  The sequence included returning from 64 to three rows. Both checks
-  exercised zoomed picking and Swap, inspected pin disposal, tested
-  fast drags and blocked an injected mid-tick collapse at 10 and 64
-  rows with zero rollback displacement. Seam and double-crossing
-  tests passed. R1, R2 and R3 round trips recovered signed keys.
-- The original 128 seeded endpoints passed live Swap and drag trials.
-  A single Jolt job-queue warning appeared during the three-row group
-  while other reviews were running. No trial failed. Separate cold
-  starts for seeds 24–31 repeated the redraw and 90 waiting ticks
-  without a warning or guard rejection. This narrow rerun did not
-  repeat the entire simultaneous workload.
-- The large stress suite passed 76/76 trials. Each integer size 25–64
-  was loaded, plus the 36 seeded walks in the final grid row above.
-  They used 52 path attempts. Each trial required a confirmed single
-  Swap, visible drag, measurable displacement, release and settling.
-  The largest accepted chain used 1,264 bodies at source 62, seed 2.
-- 30 original episodes and 31 native replays passed independent audit.
-  The extra replay rendered the trefoil. Maximum position error at
-  recorded boundaries was 0.00000000 for all 31, below the 0.02 world
-  unit tolerance. No saved solver state was injected. The 64-row
-  example confirmed one Swap, rejected a now-hidden body, dragged a
-  visible body and waited. These are interaction tests, not solutions.
+An invalid PD can reset the live idle timer without changing the rope.
+A fresh simulation now follows the recorded length instead of applying
+another idle cutoff. Changed engine builds, altered result details and
+out-of-range event frames now fail validation or comparison.
 
-## Rendered performance
+## Regression coverage
 
-The original 24-row game could not open these large fixtures. After
-raising the budgets and before changing the per-tick checks, an exploratory
-run measured 57.6 FPS dragging 48 rows and 5.3 FPS dragging 64. Each value
-is one local window sample. Hardware, load and scheduling affect the result.
+- 50 Python tests passed, including cases for damaged streams,
+  recomputed digests, mismatched engine versions, altered results, CSV
+  escaping and independent signed projection checks.
+- The headless and rendered suites each made 20 consecutive switches,
+  including returns from 64 to three crossings. Both rejected injected
+  mid-tick collapses at 10 and 64 with zero rollback displacement.
+  Fast drags, single crossing Swaps, retry, zoomed picking and seam
+  checks passed.
+- 30 original episodes and 31 action-boundary replays passed the
+  independent audit. Every boundary comparison reported zero position
+  error. The trials included R1, R2 and R3 round trips, a 32-step
+  certified walk and the 64-row hidden-body rejection.
+- The extended physics runs passed all 128 seeded small cases and all
+  76 large cases. These covered every size 25–64 plus 36 walks. The
+  largest accepted chain had 1,264 bodies. These two sweeps ran on
+  the build immediately before the final recorder metadata, validation
+  and idle-close changes. They ran with recording disabled. The rope,
+  board, layout and guard code matched the final build.
 
-The final run used OpenGL compatibility, NVIDIA GeForce RTX 4060 Laptop GPU,
-driver 592.00, 1280×720 with VSync. Each idle and active interval lasted
-three seconds after warmup, without a fixed rendering speed. Times exclude
-generation, startup and release settling. The last column counts physics
-ticks per wall-clock second while dragging.
+The current resource budget is 64 PD rows and 1,280 linked bodies.
+The 64-row example uses 1,166. This budget belongs to the layout and
+physics implementation. It does not describe Spherogram's mathematical
+limits. An awkward smaller input can still fail to fit. A reduced
+diagram at the cap can have no allowed next move. These interaction tests
+measure playability. They do not evaluate knot-solving performance.
+
+For the previous sampling and diversity study, see
+`git show 67f7f12:ACCEPTANCE.md`. The sampling distribution remains
+bounded and nonuniform. A walk certificate covers the diagram before
+a player Swap. A Swap can change the knot type.
+
+## Recording during real-time play
+
+The final run used the OpenGL compatibility renderer, an NVIDIA
+GeForce RTX 4060 Laptop GPU, driver 592.00, VSync and a 1280×720
+window. Recording remained on. Idle and drag samples each span
+three seconds after warmup, excluding startup and settling. Physics
+Hz is measured against wall time. No drag triggered the guard.
 
 | Rows | Idle FPS | Idle p95 ms | Drag FPS | Drag p95 ms | Drag Hz |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 3 | 143.3 | 8.20 | 144.2 | 8.40 | 59.9 |
-| 5 | 143.3 | 8.57 | 144.1 | 8.58 | 59.9 |
-| 10 | 144.1 | 9.04 | 142.1 | 9.01 | 59.9 |
-| 13 | 142.9 | 10.40 | 143.5 | 10.25 | 59.6 |
-| 17 | 143.1 | 9.95 | 143.6 | 9.86 | 60.2 |
-| 24 | 143.3 | 11.79 | 139.8 | 12.13 | 59.9 |
-| 32 | 141.6 | 13.44 | 143.7 | 13.83 | 59.9 |
-| 48 | 133.0 | 17.50 | 135.1 | 18.02 | 60.2 |
-| 56 | 137.5 | 17.46 | 131.0 | 18.40 | 60.3 |
-| 63 | 143.3 | 16.88 | 141.9 | 15.91 | 59.9 |
-| 64 | 103.2 | 21.02 | 125.6 | 18.83 | 59.9 |
+| 3 | 143.3 | 8.72 | 143.8 | 8.73 | 59.9 |
+| 5 | 143.3 | 9.23 | 143.4 | 9.39 | 59.9 |
+| 10 | 141.9 | 9.93 | 142.0 | 10.04 | 60.0 |
+| 13 | 143.2 | 11.52 | 144.2 | 11.62 | 59.9 |
+| 17 | 143.2 | 11.15 | 144.0 | 10.49 | 60.2 |
+| 24 | 143.8 | 12.63 | 143.7 | 12.37 | 60.2 |
+| 32 | 142.7 | 14.72 | 143.1 | 14.34 | 59.9 |
+| 48 | 141.9 | 16.49 | 142.4 | 15.71 | 60.2 |
+| 56 | 135.1 | 17.66 | 134.4 | 17.64 | 60.2 |
+| 63 | 144.3 | 14.73 | 141.8 | 16.11 | 60.1 |
+| 64 | 118.1 | 19.40 | 125.3 | 19.11 | 59.8 |
+
+All 11 real-time drag recordings were run again in fresh physics
+spaces with zero maximum position error across 4,611 samples.
+The independent reader also verified all 30 agent recordings in the
+full review (2,556 samples). Together with the seven recording trials and the normal launch, the
+19 fresh reruns covered 7,255 physics samples. Some scenarios repeat.
+
+These are local measurements. In an earlier run with multiple Godot
+stress jobs on the same host, 56- and 64-row dragging fell to 8.3 and
+7.0 FPS respectively. Both slow recordings reproduced with zero error
+over 551 and 538 samples, including their actual 92- and 96-tick
+warmups. The final benchmark ran after the other Godot jobs finished.
+Do not assume real-time throughput under concurrent load.
 
 ## Reproduce
 
-Use the [setup](README.md) and run one command at a time in the prepared
-Python environment. The grid checks can take several minutes.
+Use the [Windows setup](README.md) and a separate checkout for synthetic
+clips. Run each command after the preceding process exits.
 
 ```powershell
-python -B router/survey.py
-python -B router/survey.py --large
+python -B review_recordings.py
 python -B review.py --window
 & '.\Play Free Mode Sandbox.cmd' --walk-check
 & '.\Play Free Mode Sandbox.cmd' --stress
 ```
 
-The `protocol.runtime()` fingerprint of the tested source is
-`bab604e534a6fce16191d0e8a9d21ec68120000858bc2e8068f1107f41689ac3`.
-It excludes documentation, JSON fixtures and unit tests. Use the same
-versions and configurations for comparisons.
+To repeat the real-time comparisons, start with an empty test library
+and run `review.py --window` on its own. Then use the following loop
+before launching another session. The list is captured once so the
+new comparison recordings cannot enter the same loop.
 
-## Limitations
+```powershell
+$game = '.\Play Free Mode Sandbox.cmd'
+$clips = & $game --recordings | ConvertFrom-Json
+foreach ($clip in $clips) {
+    if ($clip.source -eq 'player') { & $game --resimulate $clip.id }
+    else { & $game --inspect $clip.id }
+    if ($LASTEXITCODE -ne 0) { throw $clip.id }
+}
+```
 
-A capped, reduced alternating diagram may have no admissible move.
-For example, the generated 64-row source has no step within that cap.
-A failed request retains the playable diagram. Sampling is bounded and
-nonuniform. The collision checks concern sampled centerlines and their
-linear interpolation. They cannot certify unobserved solver substeps,
-all possible inputs or bit-identical execution on different hardware.
-See [experimental method](METHOD.md).
+The tested recording and full review source fingerprint was
+`f8543e88f259f850d532ed792790361c0dfd090875df7086fd8f0714b3a246da`.
+`protocol.runtime()` excludes documentation, JSON fixtures and unit tests.
+Keep configs, versions and recording IDs with any reported results.
+
+## Scope
+
+Use the saved samples to review what actually happened. A fresh
+simulation requires a complete initial clip and matching versions.
+Hardware, scheduling and build differences can affect reproducibility.
+Checksums detect corruption but do not authenticate authorship.
+The tests did not force a disk-full condition or a crash.
+Swept checks cover the sampled centerlines and their linear
+interpolation. They cannot certify every solver substep or
+every possible drag. Recordings remain local and are excluded from
+source packages.

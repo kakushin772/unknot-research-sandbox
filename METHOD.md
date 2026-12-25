@@ -196,3 +196,115 @@ Wall time is excluded. Inspect `.godot/replay.json` on success. No
 bit-identical or cross-platform physics guarantee is made. A failed
 verification invalidates the trial for comparisons. Only use outputs
 from the most recent successful command.
+
+## Native recordings
+
+### Observation and clocks
+
+Both live play and experiments using `--run` write the same
+`knot-tape/1` format under `recordings/<id>/`. Agent denotes the local
+experiment driver, whether a human or an external policy wrote the JSON.
+Each ID includes UTC time and a random suffix independent of the walk
+seed. Keep the folder name and all four files together.
+
+Every installed layout gets a fresh Godot World3D and Jolt space.
+This keeps recycled physics body indices from changing the settling
+order after a retry or diagram switch. The recording saves the number
+of actual warmup ticks as well as the Godot version and commit hash.
+
+An initial clip starts at the accepted, settled position. Frame 0 is that
+position. Each later frame is sampled at the end of one checked physics
+tick, after any rollback. A continuation starts at the current pose and
+uses frame 0 for that new origin. Its `previous` field links to the prior
+local clip when available. A split repeats the boundary pose so a reader
+can display either volume independently. Do not double-count that tick
+when concatenating volumes. Frame time equals the frame index divided by
+60. The wall clock includes local scheduling and recording work.
+An input stamped at frame k is applied after observing k. Several inputs
+can precede the next tick. A result is stamped at the observed boundary
+where it completed. Failed actions are retained, including attempts with
+no elapsed ticks.
+
+- `meta.json` stores the version, source, runtime fingerprint, actual
+  diagram, walk evidence, IDs and anchors, frame and event counts, action
+  outcomes, per-volume metrics, termination reason and stream digests.
+  The source PD and certificate refer to the last redraw. Repeated
+  redraws are not combined into a single path back to the first import.
+- `meta.sha256` contains the SHA-256 of the exact manifest bytes.
+  `events.jsonl` stores in-game presses, pointer moves while dragging,
+  releases, label toggles, experiment requests and results in sequence.
+  A manifest appears only after both streams close. Abrupt interruption
+  can leave an unfinished directory, which is excluded from the list.
+  Checksums identify accidental changes. They do not authenticate origin.
+- `frames.bin` uses a 56-byte little-endian header per sample. In Python
+  its struct format is `<IiIIII3dII`. Fields in order are frame, held
+  body (−1 for none), cumulative Swaps, clear ticks, guard rejections,
+  hit count, pixels per unit, camera focus x and y, Swap in progress and
+  row-label visibility. It is followed by body_count xyz triples as
+  float32 in Godot world coordinates, then hit_count float64 records
+  [id, a, b, gap, turn, x, y]. Bodies use positive y up in this file.
+  Crossing and focus y increase downwards.
+
+The reader builds a byte-offset index per clip. Playback uses a separate
+mesh and camera view while the live tree is paused. Seeking does not run
+the solver or blend neighboring samples. At high speed the display can
+skip frames. Stepping while paused accesses each sample. A recording
+represents the rope, crossings, camera and controls, not desktop pixels,
+audio, solver caches or a resumable save game.
+
+### Validation and export
+
+`--inspect ID` checks the manifest, both streams, action outcomes, move
+certificates and geometry at every frame. It projects centers using a
+second implementation. A viewer loading a clip checks bounds, file
+structure and digests. Use the independent inspector for scientific work.
+
+`--resimulate ID` requires the matching source and package fingerprint,
+a complete initial clip and a supported runtime. For an agent, it executes
+the original experiment JSON including its walk. For a player, it routes
+the recorded starting PD, reuses its crossing labels, settles for the
+recorded number of ticks, then supplies the recorded gameplay inputs.
+Neither path copies saved body positions into the solver. The comparator
+checks engine builds, outcomes, signed IDs, material coordinates, held body, counters and
+center positions at **every** tick. The per-center tolerance is 0.02
+world units. Presentation choices and elapsed wall time are excluded.
+The player rerun stops at the recorded final frame. UI-only attempts such
+as invalid imports can reset the live idle timer without moving the rope.
+A mismatch fails the command. Hardware or scheduling differences can
+affect physics. For a continuation, split volume, changed runtime or
+failed rerun, the recorded samples remain the authoritative observations.
+
+The viewer's **Export data** button and `--export ID` use the same
+validator and writer. Each export gets a fresh directory under
+`recordings/exports/`. Use the JSON data for precise event payloads.
+CSV text that could be interpreted as a spreadsheet formula is escaped.
+
+| Output | Granularity |
+| --- | --- |
+| metadata.json | Recording provenance, units, counts and checksums |
+| actions.json and metrics.json | Outcomes and aggregate measurements |
+| frames.csv | One row per tick including camera and interaction state |
+| bodies.csv | Frame, body index and xyz center |
+| crossings.csv | Frame, persistent ID, material coordinates, signed gap, turn and xy |
+| events.csv and events.jsonl | Inputs, requests, outcomes and their frame indices |
+| trajectory.jsonl | Complete sample per line, including centers and crossings |
+
+Exported body and crossing positions use x right, y down and z toward
+the viewer. Units are world units unless specified. Raw Swap counters
+are cumulative on the board. The clip metric counts only Swaps confirmed
+during that clip. A guard rejection is distinct from an unavailable
+target or missed click. Include all attempted actions when reporting
+success rates.
+
+### Storage and consent
+
+The game automatically closes an idle player clip after 1,800 ticks.
+Saving manually, opening the library or starting another layout also
+finalizes the current clip. The next pointer action after a save starts
+a continuation. At about 192 MiB of frame data, 12 MiB of events or
+4,096 outcomes the recorder starts a new volume. Each volume has a hard
+256 MiB budget. Preserve at least 1 GiB of free space. Exported text
+can be much larger than the original. There is no automatic deletion.
+Incomplete sessions and exported files remain local. Keep the entire
+recordings directory out of source control and obtain consent before
+sharing any derived data.
