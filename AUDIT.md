@@ -1,6 +1,23 @@
 # Distribution review
 
-v1.0.0 · 25 December 2026
+v1.0.1 · 26 December 2026
+
+### Jolt installation correction
+
+The standard [v0.13.0 release asset](https://github.com/godot-jolt/godot-jolt/releases/download/v0.13.0-stable/godot-jolt_v0.13.0-stable.zip)
+is 26,935,876 bytes. The download URL and the
+[GitHub asset API](https://api.github.com/repos/godot-jolt/godot-jolt/releases/assets/186165992)
+returned identical bytes. The measured SHA-256 is
+`6f23fe9137065ae75e29c934c857cfb3fb3c8b42b45884a4f3482ef69ce2b626`.
+The upstream asset metadata supplied no digest. This value is a local
+integrity check. The root of the archive contains `addons/godot-jolt/`.
+All four selected files were byte-identical to the previously tested
+installation, including both notices. The original archive digest below
+remains accepted. A missing, unrecognized or ambiguous payload fails closed.
+No new runtime dependency, binary or dataset is included in this release.
+The optional uv setup tool and the downloaded interpreter are external.
+
+### Source review retained from v1.0.0 · 25 December 2026
 
 This release distributes standalone source, documentation and synthetic examples.
 The new Gameplay controls adapt the developer's 1.2.1 Stable behavior.

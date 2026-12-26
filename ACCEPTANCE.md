@@ -1,3 +1,48 @@
+# v1.0.1 Windows installation acceptance
+
+26 December 2026 JST · Windows x64 · Godot 4.3 Mono 77dcf97d8 ·
+Godot Jolt 0.13.0-stable · CPython 3.12.14 x64.
+
+**Scope.** Installation hotfix based directly on v1.0.0
+(`1644015446f4aa514f38697f18340f694b127e33`). The launcher is the only changed
+runtime file. The experimental draft PR is excluded. No change to
+solvers, profiles, PD generation, game controls or recording formats.
+
+## Clean install and control
+
+The control used a fresh GitHub download of the v1.0.0 source archive.
+Godot and the standard Jolt ZIP came directly from GitHub Releases.
+Godot passed the upstream SHA-512 check. The Jolt release ZIP matched the
+[measured SHA-256](AUDIT.md#jolt-installation-correction). A new uv-managed
+Python interpreter, local venv and uncached installation of all six pins
+passed `pip check`. The test cleared interpreter overrides. No existing
+project, extension directory, engine cache, tape or local layout was used.
+
+The unmodified v1.0.0 launcher rejected that Jolt ZIP before boot.
+Replacing only the launcher and adding its offline tests in the same
+workspace gave the following results. All inputs were synthetic.
+
+| Test | Result |
+| --- | --- |
+| First launch without arguments | Responsive Free Mode window, Gameplay, JoltPhysicsServer3D and five crossings. Normal window close saved a 135-frame Player clip. |
+| Payload selection | Exactly four files installed. Missing paths and wrong archives were rejected without replacing the last trial. |
+| Gameplay, Research and seeded walk | `gameplay.json`, `example.json` and `walk.json` passed independent audits and fresh trace verification. |
+| Native replay | The Player clip and all three Agent clips resimulated with maximum center error 0.00000000 on this machine. |
+| Both windowed game suites | Gameplay and Research each passed 20 consecutive diagram switches including 64 crossings. Both suites reported zero failures for PD, seeded redraw, retry, drag and Swap checks. |
+| Offline tests | 75 unit tests including root and wrapped ZIP layouts, missing files, duplicate entries and unknown digests. All 23 motion inspector checks passed. |
+
+Follow the [installation steps](README.md#run-on-windows-x64) in a new
+directory. Use [local validation](README.md#validate-locally) to repeat
+the checks. A real legacy ZIP was unavailable for this run. The old hash
+is retained and its wrapped layout was tested with a synthetic archive.
+Results cover one Windows machine. Input reruns still require matching
+source and dependencies. Keep old checkouts for their original trials.
+
+v1.0.1 runtime source SHA-256
+`ff267692dff7c16b16288b5515a8995623e2442415aa071b1bb66eee6c0156d8`.
+
+---
+
 # v1.0.0 acceptance report
 
 25 December 2026 JST · Windows x64 · Godot 4.3 Mono 77dcf97d8 · Jolt

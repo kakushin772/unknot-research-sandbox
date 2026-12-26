@@ -1,4 +1,9 @@
-# Unknot Research Sandbox · v1.0.0
+# Unknot Research Sandbox · v1.0.1
+
+**Windows installation fix.** If v1.0.0 rejected the standard Godot Jolt
+ZIP, use [v1.0.1](https://github.com/kakushin772/unknot-research-sandbox/releases/tag/v1.0.1)
+in a fresh folder. Keep the original ZIP intact. No physics settings or game
+rules changed.
 
 Import a planar diagram (PD), drag a closed rope and swap a crossing.
 Use a seed to generate another diagram of the same knot with Spherogram.
@@ -24,40 +29,111 @@ also use different completion criteria.
 
 ## Run on Windows x64
 
-The launcher uses Godot 4.3, Godot Jolt and a local Python process.
-After setup the sandbox runs offline. The source includes generated
-examples and free-mode mechanics. No commercial levels, artwork, store
-integrations or user recordings are included. You can run it without the game.
+Open PowerShell in a **new empty folder** with a short path, for example
+`C:\UnknotLab` if writable. Run each block in order in the same window.
+The first setup needs internet access. Keep at least 1 GiB free on the
+system and project drives after setup. The game runs offline.
 
-1. Install Python 3.12 x64. From this directory, prepare an environment
-   with the tested versions. This setup step needs a package source.
+### 1. Download the release, engine and extension
 
-   ```powershell
-   py -3.12 -m venv .venv
-   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-   ```
+This downloads the [sandbox source](https://github.com/kakushin772/unknot-research-sandbox/archive/refs/tags/v1.0.1.zip),
+[Godot 4.3 .NET for Windows x64](https://godotengine.org/download/archive/4.3-stable/)
+and [Godot Jolt 0.13.0 standard ZIP](https://github.com/godot-jolt/godot-jolt/releases/download/v0.13.0-stable/godot-jolt_v0.13.0-stable.zip).
+Under Jolt **Assets** use `godot-jolt_v0.13.0-stable.zip` (26,935,876 bytes).
+Skip `Source code`, `_double` and `_symbols`. **Leave Jolt zipped.**
+Only the sandbox and Godot archives are expanded here.
 
-2. Get [Godot 4.3 stable](https://godotengine.org/download/archive/4.3-stable/)
-   x64 and [Godot Jolt 0.13.0-stable](https://github.com/godot-jolt/godot-jolt/releases/tag/v0.13.0-stable).
-   Keep the Jolt ZIP intact. Use the engine console executable. Example
-   settings in a PowerShell session with the files in Downloads follow.
+```powershell
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$root = $PWD.Path
+$repo = 'https://github.com/kakushin772/unknot-research-sandbox'
+$engine = 'Godot_v4.3-stable_mono_win64'
+$upstream = 'https://github.com/godotengine/godot/releases/download/4.3-stable'
+$jolt = 'godot-jolt_v0.13.0-stable.zip'
+Invoke-WebRequest -UseBasicParsing "$repo/archive/refs/tags/v1.0.1.zip" -OutFile sandbox.zip
+Invoke-WebRequest -UseBasicParsing "$upstream/$engine.zip" -OutFile "$engine.zip"
+Invoke-WebRequest -UseBasicParsing "$upstream/SHA512-SUMS.txt" -OutFile SHA512-SUMS.txt
+Invoke-WebRequest -UseBasicParsing 'https://github.com/godot-jolt/godot-jolt/releases/download/v0.13.0-stable/godot-jolt_v0.13.0-stable.zip' -OutFile $jolt
+$sum = @(Get-Content SHA512-SUMS.txt | Where-Object { $_.EndsWith("$engine.zip") })
+if ($sum.Count -ne 1 -or (Get-FileHash "$engine.zip" -Algorithm SHA512).Hash -ne ($sum[0] -split '\s+')[0]) { throw 'Godot checksum mismatch' }
+if ((Get-FileHash $jolt -Algorithm SHA256).Hash -ne '6f23fe9137065ae75e29c934c857cfb3fb3c8b42b45884a4f3482ef69ce2b626') { throw 'Jolt checksum mismatch' }
+Expand-Archive .\sandbox.zip -DestinationPath .\source
+Expand-Archive "$engine.zip" -DestinationPath $engine
+```
 
-   ```powershell
-   $env:GODOT43 = "$HOME\Downloads\Godot_v4.3-stable_mono_win64\Godot_v4.3-stable_mono_win64\Godot_v4.3-stable_mono_win64_console.exe"
-   $env:JOLT_ZIP = "$HOME\Downloads\godot-jolt_v0.13.0-stable.zip"
-   & '.\Play Free Mode Sandbox.cmd'
-   ```
+### 2. Get Python 3.12 x64
 
-   These are the default locations for the tested build. Double-click
-   **Play Free Mode Sandbox.cmd** if using those locations. Set
-   `KNOT_PYTHON` to override the Python executable. The launcher otherwise
-   checks .venv, a sibling FreeModeRuntime environment, then python on PATH.
-   The launcher also recognizes godot43.exe on PATH.
+With [uv](https://docs.astral.sh/uv/getting-started/installation/) available,
+use this block to install a private Python copy. If [Python 3.12 x64](https://www.python.org/downloads/windows/) is already
+installed, skip this block and set `$python` to its `python.exe` path.
+With the Windows Python launcher, use `$python = py -3.12 -c "import sys; print(sys.executable)"`.
+Use the same Python patch version when reproducing a trial.
 
-3. Keep at least 1 GiB free on the system and project drives. This
-   launcher guard also applies to engine tests. Setup unpacks four
-   verified Jolt files under ignored addons and registers the extension in
-   .godot. No bulk import runs. Use the launcher on first boot.
+```powershell
+$env:UV_PYTHON_INSTALL_DIR = Join-Path $root 'Python'
+uv python install 3.12 --no-bin --no-registry --no-cache --no-config
+if ($LASTEXITCODE) { throw 'Python download failed' }
+$python = uv python find 3.12 --managed-python --no-config --offline
+if ($LASTEXITCODE) { throw 'Python 3.12 unavailable' }
+```
+
+### 3. Install the six pinned packages
+
+```powershell
+Set-Location (Get-ChildItem -Directory .\source).FullName
+& $python -m venv .venv
+if ($LASTEXITCODE) { throw 'Could not create .venv' }
+$py = '.\.venv\Scripts\python.exe'
+& $py -m pip --isolated install --no-cache-dir --disable-pip-version-check -r requirements.txt
+if ($LASTEXITCODE) { throw 'Package installation failed' }
+& $py -m pip check
+if ($LASTEXITCODE) { throw 'Check the installed dependencies' }
+```
+
+### 4. Start the sandbox
+
+```powershell
+$env:KNOT_PYTHON = $null
+$env:GODOT43 = Join-Path $root "$engine\$engine\${engine}_console.exe"
+$env:JOLT_ZIP = Join-Path $root $jolt
+$game = '.\Play Free Mode Sandbox.cmd'
+& $game
+```
+
+The launcher verifies the Jolt ZIP, installs only the extension descriptor,
+the Windows editor DLL and two license files, then opens **Gameplay**.
+Close the game before running another command. For a quick check, run
+`& $game --run gameplay.json` followed by `& $game --verify .godot\run.json`.
+Expect `AUDIT passed` twice and `REPLAY max_position_error` on the second run.
+
+**Later launches.** Open PowerShell in the original setup folder and run
+the block below. The paths are scoped to that PowerShell session.
+
+```powershell
+$root = $PWD.Path
+$engine = 'Godot_v4.3-stable_mono_win64'
+$jolt = 'godot-jolt_v0.13.0-stable.zip'
+Set-Location (Get-ChildItem -Directory .\source).FullName
+$env:KNOT_PYTHON = $null
+$env:GODOT43 = Join-Path $root "$engine\$engine\${engine}_console.exe"
+$env:JOLT_ZIP = Join-Path $root $jolt
+$game = '.\Play Free Mode Sandbox.cmd'
+& $game
+```
+
+**Troubleshooting.** A missing ZIP means the path in `JOLT_ZIP` is wrong.
+For an unexpected SHA-256, download the standard asset above again and
+check the file with `Get-FileHash $env:JOLT_ZIP -Algorithm SHA256`.
+If local extension files differ, use a fresh folder. The launcher will not
+overwrite them. Existing installations using the older verified archive
+can keep it. Double-clicking the launcher uses its default Downloads paths
+unless the environment variables are already set.
+
+**Upgrading experiments.** Keep previous checkouts and original recordings.
+This installer change updates the runtime source fingerprint. Use the
+original checkout and dependencies for input reruns of v1.0.0 trials.
+Start new trials with v1.0.1. See [acceptance results](ACCEPTANCE.md).
 
 ## Choose physics
 

@@ -1,5 +1,6 @@
 """Offline Windows bootstrap. Only the four named upstream files are unpacked."""
 from hashlib import sha256
+from io import BytesIO
 from importlib.metadata import version
 from pathlib import Path
 from zipfile import ZipFile
@@ -11,7 +12,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent
-ZIP_HASH = "12d9582b5b1daca72337768720e40607a8fb165d568b9ca69ff976ee554e6bdc"
+ZIP_HASH = "6f23fe9137065ae75e29c934c857cfb3fb3c8b42b45884a4f3482ef69ce2b626"
+LEGACY_ZIP_HASH = "12d9582b5b1daca72337768720e40607a8fb165d568b9ca69ff976ee554e6bdc"
 JOLT_FILES = ("godot-jolt.gdextension", "windows/godot-jolt_windows-x64_editor.dll",
               "LICENSE.txt", "THIRDPARTY.txt")
 
@@ -22,32 +24,51 @@ def check_space():
             raise SystemExit("Need at least 1 GiB free on the system and project drives.")
 
 
+def jolt_payload(archive):
+    """Only accept the two measured archives. Never extract arbitrary paths."""
+    if not archive.is_file():
+        raise SystemExit("Missing godot-jolt_v0.13.0-stable.zip. Set JOLT_ZIP to the intact archive.")
+    package = archive.read_bytes()
+    digest = sha256(package).hexdigest()
+    if digest not in (ZIP_HASH, LEGACY_ZIP_HASH):
+        raise SystemExit(f"Unexpected Jolt SHA-256 {digest}. Use the standard release asset "
+                         f"godot-jolt_v0.13.0-stable.zip (SHA-256 {ZIP_HASH}).")
+
+    # Open exactly the bytes that passed verification. The GitHub release
+    # starts at addons/. The original tested ZIP had a wrapper directory.
+    payload = {}
+    with ZipFile(BytesIO(package)) as z:
+        for name in JOLT_FILES:
+            member = "addons/godot-jolt/" + name
+            entries = [e for e in z.infolist() if e.filename == member or e.filename.endswith("/" + member)]
+            if len(entries) != 1:
+                raise SystemExit(f"Expected exactly one {member} in the verified Jolt ZIP.")
+            payload[name] = z.read(entries[0])
+    return payload
+
+
 def prepare():
     check_space()
     if version("spherogram") != "2.4.1":
         raise SystemExit("Install the pinned Python requirements first.")
     downloads = Path.home() / "Downloads"
     archive = Path(os.getenv("JOLT_ZIP", downloads / "godot-jolt_v0.13.0-stable.zip"))
-    if not archive.is_file() or sha256(archive.read_bytes()).hexdigest() != ZIP_HASH:
-        raise SystemExit("Expected the verified Godot Jolt v0.13.0-stable ZIP. See README.")
+    payload = jolt_payload(archive)
     default = "Godot_v4.3-stable_mono_win64"
     godot = (os.getenv("GODOT43") or shutil.which("godot43.exe") or
              str(downloads / default / default / (default + "_console.exe")))
     if not Path(godot).is_file():
         raise SystemExit("Set GODOT43 to the Godot 4.3 x64 console executable.")
     vendor = ROOT / "addons/godot-jolt"
-    with ZipFile(archive) as z:
-        for name in JOLT_FILES:
-            entry, = [e for e in z.namelist() if e.endswith("/addons/godot-jolt/" + name)]
-            dst = vendor / name
-            data = z.read(entry)
-            if dst.exists():
-                if dst.read_bytes() != data:
-                    raise SystemExit("Local Jolt files differ from the verified ZIP.")
-            else:
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                with dst.open("xb") as f:
-                    f.write(data)
+    for name, data in payload.items():
+        dst = vendor / name
+        if dst.exists():
+            if dst.read_bytes() != data:
+                raise SystemExit("Local Jolt files differ from the verified ZIP.")
+        else:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            with dst.open("xb") as f:
+                f.write(data)
     # This source-only scene uses no imported assets. Register Jolt before
     # physics initialization on first boot without starting the editor.
     cache = ROOT / ".godot"
