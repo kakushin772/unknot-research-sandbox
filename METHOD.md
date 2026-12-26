@@ -8,7 +8,8 @@ before choosing the next action, replay the prefix and read the last
 snapshot. No policy, planner, learning algorithm or model is required.
 Treat the runtime source hash, physics mode, revision and complete
 parameter fingerprint as part of the experimental condition. Group
-results by those values. Separate v1.0.0 trials from R5, R6 and R7 trials.
+results by those values. Keep this branch separate from v1.0.0 and earlier
+trials even if the measured positions happen to agree.
 For paired comparisons hold the input PD, seed, redraw flag, action
 budget, rest interval and runtime fixed. Report rejected attempts and
 verification failures alongside successes. Do not pool failed layouts
@@ -41,6 +42,28 @@ bounded by ±50. Positive x is right and positive y is down. A drag must
 stay inside the play area. An unavailable ID, hidden body, missed click,
 ambiguous crossing or failed physical transaction is a rejected attempt.
 A request never directly sets a solved state or increments the Swap count.
+
+### Reproducing the runtime
+
+For `--run`, an explicit `--mode` fills in a missing `physics_mode`.
+If both are present they must agree. Supply `--physics FILE` instead
+to deliberately replace the experiment's physics settings. A replay
+uses the mode and full profile from its own trace or recording.
+
+Archive the commit ID, original JSON, seed, trace and local environment
+details for each study. Hashing uses the ordered 43-file manifest
+`protocol.RUNTIME_FILES` with normalized line endings. Additional files
+such as local analysis scripts do not participate. Include new runtime
+inputs in this manifest when modifying the sandbox.
+
+Normally the two runtimes must match exactly. The only forward exception
+is from the published v1.0.0 source fingerprint to the specific candidate
+hash in [runtime_compat.json](runtime_compat.json). The entry names the
+proposed patch version. It does not indicate a published release. The
+launcher recomputes the local hash and checks the Python version, packages
+and Jolt version. The engine, physics profile and results must still pass
+the normal comparison. A local hash is a reproducibility check, not proof
+of authorship. Use a trusted checkout and retain the originals.
 
 ## Reidemeister walks
 
@@ -329,8 +352,8 @@ certificates and geometry at every frame. It projects centers using a
 second implementation. A viewer loading a clip checks bounds, file
 structure and digests. Use the independent inspector for scientific work.
 
-`--resimulate ID` requires the matching source and package fingerprint,
-a complete initial clip and a supported runtime. For an agent, it executes
+`--resimulate ID` requires a [compatible runtime](#reproducing-the-runtime)
+and a complete run from its settled initial state. For an agent, it executes
 the original experiment JSON including its walk. For a player, it routes
 the recorded starting PD, reuses its crossing labels, settles for the
 recorded number of ticks, then supplies the recorded gameplay inputs.
@@ -345,8 +368,26 @@ world units. Presentation choices and elapsed wall time are excluded.
 The player rerun stops at the recorded final frame. UI-only attempts such
 as invalid imports can reset the live idle timer without moving the rope.
 A mismatch fails the command. Hardware or scheduling differences can
-affect physics. For a continuation, split volume, changed runtime or
-failed rerun, the recorded samples remain the authoritative observations.
+affect physics. Original samples remain the authoritative observations.
+
+For an automatic split, specify the last volume. The validator follows
+`previous` back to an initial clip. Each intermediate volume must end
+with `segment`. It checks matching session metadata, actions, stream
+digests and repeated boundary states. The solver continues across each
+cut without an extra tick. Both the original and rerun must have the same
+cuts. `REPLAY_VOLUMES` reports the volume count for a split run.
+`FULL_FRAME_REPLAY` gives the two final IDs and maximum center error
+over the whole run. The limit is 128 volumes and, for players, 999,000
+ticks. Keep all four files in every original volume directory.
+
+A sealed player clip that ends when the window closes mid-action can
+reproduce the observed prefix. Both runs must end with the same pending
+operation. No outcome is inferred. Incomplete agent requests, missing
+volumes and manual saves followed by resumed input prevent a complete
+rerun. Use
+`--watch`, `--inspect` or `--export` on each intact volume separately.
+A storage failure leaves a warning. **Retry REC** starts a new continuation
+after storage is fixed. It cannot repair the failed stream.
 
 The viewer's **Export data** button and `--export ID` use the same
 validator and writer. Each export gets a fresh directory under

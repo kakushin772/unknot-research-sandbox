@@ -19,6 +19,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import observer
 import profiles
+import protocol
 from protocol import POSITION_LIMIT, require
 from router.certificate import _diagram, verify_step
 
@@ -365,6 +366,138 @@ def verify(key):
     return _summary(m)
 
 
+# Each automatic cut duplicates exactly one sample. Follow previous links
+# backwards from a sealed tail only. Never search other recording folders.
+_MAX_VOLUMES = 128
+_CHAIN_FIELDS = ("source", "engine", "physics", "hz", "runtime", "physics_profile",
+                 "body_count", "pd", "row_ids", "next_id", "anchors", "source_pd",
+                 "seed", "moves", "certificate", "attempt", "walk", "warmup",
+                 "config", "config_json")
+_PLAYER_ENDS = ("save", "library", "mode", "change", "idle", "quit", "resimulation", "release_check")
+
+
+def _lineage(tail):
+    ids = []
+    ticks = 0
+    key = tail
+    while True:
+        require(key not in ids and len(ids) < _MAX_VOLUMES, "Cyclic or oversized recording chain.")
+        m = metadata(key)
+        require(not m["legacy"], f"{m['legacy_version']} recording cannot be resimulated here.")
+        if not ids:
+            last = m
+            require(m.get("end_reason") != "segment", "Pass the final volume ID, not a split point.")
+            ends = _PLAYER_ENDS if m["source"] == "player" else ("experiment",)
+            require(m.get("end_reason") in ends, "Unknown or incomplete recording tail.")
+        else:
+            require(m.get("end_reason") == "segment", "Continuation after a manual stop or idle timeout.")
+            require(m["frame_count"] > 1, "Empty intermediate volume.")
+            for field in _CHAIN_FIELDS:
+                require(m.get(field) == last.get(field), f"Volume {key}: inconsistent {field}.")
+        ids.append(key)
+        ticks += m["frame_count"] - 1
+        previous = m.get("previous")
+        if m.get("initial") is True:
+            require(previous == "", "Unexpected predecessor on the initial volume.")
+            break
+        require(m.get("initial") is False and isinstance(previous, str) and previous,
+                "Missing predecessor or unsettled continuation.")
+        key = previous
+    if last["source"] == "player":
+        require(ticks <= 999_000, "Player recording exceeds the rerun tick budget.")
+        require(_uint(last.get("warmup"), 180) and last["warmup"] > 0, "Invalid player warmup.")
+    return ids[::-1]
+
+
+def _check_boundary(prev, now):
+    if prev is not None:
+        require(all(prev[k] == now[k] for k in prev if k not in ("frame", "time_s")),
+                "Split boundary does not repeat the preceding final sample.")
+
+
+def _check_requests(ids):
+    """Validate transactions across cuts, without concatenating the event files."""
+    first = metadata(ids[0])
+    agent = first["source"] == "agent"
+    if agent:
+        config = protocol.configuration(_json(first["config_json"].encode("utf8")))
+        require(profiles.same(config, first["config"]), "Noncanonical agent input.")
+        requests = config["actions"]
+    completed = 0
+    pending = None
+    released = False
+    for key in ids:
+        # Recorder.sample resets only the local start index on a cut.
+        start = 0
+        for event in _events(metadata(key)):
+            kind, op = event["kind"], event.get("op")
+            if kind == "request":
+                require(agent and pending is None and completed < len(requests)
+                        and profiles.same(event.get("action"), requests[completed]),
+                        "Missing, reordered or unexpected agent request.")
+                pending = requests[completed]["op"]
+            elif kind == "input":
+                if op == "release":
+                    released = True
+                if not agent and op == "press" and event.get("button") in (1, 2):
+                    require(pending is None, "Overlapping player actions.")
+                    start = event["frame"]
+                    pending = "drag" if event["button"] == 1 else "swap"
+            elif kind == "release_delta":
+                require(released, "Release clock without a preceding release.")
+            elif kind == "result":
+                require(pending is not None and pending == op, "Orphaned or mismatched result.")
+                if agent:
+                    require(profiles.same(event.get("request"), requests[completed]),
+                            "Agent result does not match request.")
+                else:
+                    require(event.get("start_frame") == start, "Wrong local action start frame.")
+                completed += 1
+                pending = None
+            else:
+                raise ValueError("Unexpected event in recording chain.")
+    # The window may close mid-gesture. Reproduce only the observed prefix
+    # and require the same pending operation on the independently sealed copy.
+    if not agent and pending is not None and metadata(ids[-1])["end_reason"] in ("quit", "resimulation"):
+        return pending
+    require(pending is None and (not agent or completed == len(requests)), "Interrupted action sequence.")
+    return None
+
+
+def replay_chain(tail):
+    """Verify a complete input run and return its IDs, earliest first."""
+    try:
+        ids = _lineage(tail)
+        _check_requests(ids)
+        prev = None
+        for key in ids:
+            for f in _frames(metadata(key)):
+                if not f["frame"]:
+                    _check_boundary(prev, f)
+                prev = f
+        return ids
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError) as exc:
+        raise ValueError(f"Cannot rerun recording: {exc} Use --watch or --export on a valid volume.") from exc
+
+
+def compare_chain(original, replay):
+    """Verify matching cuts and all original/resimulated samples, one volume at a time."""
+    try:
+        require(0 < len(original) == len(replay) <= _MAX_VOLUMES, "Different number of volumes.")
+        require(set(original).isdisjoint(replay), "Expected independent replay recordings.")
+        for ids in (original, replay):
+            require(list(ids) == _lineage(ids[-1]), "Missing or reordered replay volumes.")
+        require(_check_requests(original) == _check_requests(replay), "Different unfinished player action.")
+        previous = (None, None)
+        worst = 0.0
+        for left_id, right_id in zip(original, replay, strict=True):
+            drift, previous = _compare(metadata(left_id), metadata(right_id), previous)
+            worst = max(worst, drift)
+        return worst
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError) as exc:
+        raise ValueError(f"Replay comparison failed: {exc} Use --watch on the original volume.") from exc
+
+
 def _timing(m):
     """Stream input and release timing in file order while validating all events."""
     for event in _events(m):
@@ -376,12 +509,16 @@ def _timing(m):
 
 def compare(left_id, right_id):
     """Compare physics ticks and release timing independently of presentation."""
-    left, right = metadata(left_id), metadata(right_id)
+    return _compare(metadata(left_id), metadata(right_id), (None, None))[0]
+
+
+def _compare(left, right, previous):
     require(not left["legacy"] and not right["legacy"], "R5, R6 and R7 recordings cannot verify a current rerun.")
-    fields = ["physics_mode", "physics_fingerprint", "physics_profile", "hz", "engine", "runtime", "source", "physics", "body_count", "frame_count", "pd", "row_ids", "anchors",
+    fields = ["physics_mode", "physics_fingerprint", "physics_profile", "hz", "engine", "source", "physics", "body_count", "frame_count", "pd", "row_ids", "anchors",
               "next_id", "actions", "metrics"]
     if left["source"] == "agent":
         fields.extend(("seed", "source_pd", "moves", "certificate", "config"))
+    require(protocol.runtime_matches(left["runtime"], right["runtime"]), "Different runtime.")
     for name in fields:
         require(left[name] == right[name], f"Different {name}.")
     for a, b in zip_longest(_timing(left), _timing(right)):
@@ -389,6 +526,9 @@ def compare(left_id, right_id):
     worst = 0.0
     for a, b in zip(_frames(left), _frames(right), strict=True):
         i = a["frame"]
+        if i == 0:
+            _check_boundary(previous[0], a)
+            _check_boundary(previous[1], b)
         for name in ("held", "swaps", "clear_ticks", "guard_rejections", "swapping", "hit_count"):
             require(a[name] == b[name], f"Frame {i}: different {name}.")
         target = {h["id"]: h for h in b["crossings"]}
@@ -402,7 +542,7 @@ def compare(left_id, right_id):
         error = max(dist(x, y) for x, y in zip(a["bodies"], b["bodies"]))
         require(error <= POSITION_LIMIT, f"Frame {i}: position drift {error:.8f}.")
         worst = max(worst, error)
-    return worst
+    return worst, (a, b)
 
 
 def _encode(obj):

@@ -2,6 +2,7 @@
 from copy import deepcopy
 from hashlib import sha256
 import json
+import os
 import sys
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -164,8 +165,8 @@ class TestProtocol(TestCase):
                 patch.object(protocol, "runtime", return_value={"fixture": 1}), \
                 patch.object(protocol, "read_json", return_value=trace), \
                 patch.object(recording, "metadata", return_value=meta), \
-                patch.object(recording, "verify"), \
-                patch.object(sys, "argv", ["start.py", "--mode", "gameplay", *argv]):
+                patch.object(recording, "replay_chain", return_value=[argv[-1]]), \
+                patch.object(sys, "argv", ["start.py", *argv]):
             self.assertEqual(start.main(), 7)
             env = boot.call_args.kwargs["env"]
             presets = profiles.profiles()
@@ -174,12 +175,39 @@ class TestProtocol(TestCase):
             self.assertEqual(json.loads(env["KNOT_PROFILES"]), presets)
             return env
 
+    def test_explicit_run_mode(self):
+        cfg = sample()["config"]
+        unlabelled = {k: v for k, v in cfg.items() if k != "physics_mode"}
+        run = ["--run", "experiment.json"]
+        self.assertEqual(self.launch(run, trace=unlabelled)["KNOT_MODE"], "gameplay")
+        for mode, other in (("gameplay", "research"), ("research", "gameplay")):
+            argv = ["--mode", mode, *run]
+            for data in (unlabelled, dict(cfg, physics_mode=mode)):
+                env = self.launch(argv, trace=data)
+                self.assertEqual(env["KNOT_MODE"], mode)
+            with patch.object(sys, "argv", ["start.py", *argv]), patch.object(sys, "path", sys.path[:]), \
+                    patch.object(protocol, "read_json", return_value=dict(cfg, physics_mode=other)), \
+                    patch.object(start, "prepare") as prepare, patch("boot_profile.boot") as boot:
+                with self.assertRaisesRegex(ValueError, "--mode conflicts with physics_mode"):
+                    start.main()
+                prepare.assert_not_called()
+                boot.assert_not_called()
+        external = dict(physics_mode="gameplay", physics_overrides={"mass": 1.25})
+        with patch("config_store.read_config", return_value=external):
+            env = self.launch(["--physics", "preset.json", *run], trace=cfg,
+                              expected=profiles.profile("gameplay", external["physics_overrides"]))
+            self.assertEqual(env["KNOT_MODE"], "gameplay")
+
     def test_launcher_uses_experiment_mode(self):
         trace = sample()
         for flag, data in (("--run", trace["config"]), ("--verify", trace), ("--replay", trace)):
             with self.subTest(flag=flag):
                 env = self.launch([flag, "experiment.json"], trace=data)
                 self.assertEqual(env["KNOT_MODE"], "research")
+
+        for flag in ("--verify", "--replay"):
+            env = self.launch(["--mode", "gameplay", flag, "old.json"], trace=trace)
+            self.assertEqual(env["KNOT_MODE"], "research")
 
         trace["config"]["physics_overrides"] = {"mass": 1.25}
         trace["physics_profile"] = profiles.profile("research", {"mass": 1.25})
@@ -190,7 +218,7 @@ class TestProtocol(TestCase):
     def test_launcher_uses_recording_mode_and_blocks_legacy_reruns(self):
         meta = dict(legacy=True, physics_mode="research", initial=True, end_reason="stop",
                     source="player", runtime={"fixture": 1})
-        self.assertEqual(self.launch(["--watch", "old"], meta=meta)["KNOT_MODE"], "research")
+        self.assertEqual(self.launch(["--mode", "gameplay", "--watch", "old"], meta=meta)["KNOT_MODE"], "research")
         with self.assertRaisesRegex(ValueError, "R5"):
             self.launch(["--resimulate", "old"], meta=meta)
         changes = {"gravity": 13.5}
@@ -198,9 +226,12 @@ class TestProtocol(TestCase):
         meta.update(legacy=False, physics_profile=custom)
         env = self.launch(["--resimulate", "current"], meta=meta, expected=custom)
         self.assertEqual((env["KNOT_MODE"], env["KNOT_TAPE"]), ("research", "current"))
+        self.assertEqual(env["KNOT_TAPE_CHAIN"], "current")
         config = dict(sample()["config"], physics_overrides=changes)
         meta.update(source="agent", config_json=json.dumps(config))
-        env = self.launch(["--resimulate", "agent"], meta=meta, expected=custom)
+        with patch.dict(os.environ, {"KNOT_TAPE_CHAIN": "stale"}):
+            env = self.launch(["--resimulate", "agent"], meta=meta, expected=custom)
+        self.assertNotIn("KNOT_TAPE_CHAIN", env)
         self.assertEqual((env["KNOT_MODE"], env["KNOT_ARCHIVE"]), ("research", "1"))
 
     def test_replay(self):

@@ -18,6 +18,8 @@ var advanced: Button
 var physics_panel
 var failed_start := {}
 var transfer := {}
+var restart_prompt: ConfirmationDialog
+var _pending_restart := {}
 var recorder = preload("res://recorder.gd").new()
 var theater
 var library_button: Button
@@ -140,6 +142,12 @@ func _ready() -> void:
 				transfer = data
 				editor.text = JSON.stringify(data.pd,"",true,true)
 				await generate("import")
+				if transfer.has("walk_controls"):
+					var controls: Dictionary = transfer.walk_controls
+					seed_edit.text = str(controls.seed)
+					steps.value = controls.steps
+					maximum.value = controls.maximum
+					family.select(int(controls.family))
 				transfer = {}
 			if not last_load_ok:
 				refresh("Could not restore the starting PD. Try a fresh example.")
@@ -160,20 +168,73 @@ func edit_physics() -> void:
 	physics_panel.open_panel()
 
 func apply_parameters(overrides: Dictionary) -> bool:
-	if not restart_as(physics_profile.mode,overrides): return false
-	physics_panel.hide_panel()
-	return true
+	return restart_as(physics_profile.mode,overrides)
 
+# Return true for an accepted request, including one awaiting confirmation.
 func restart_as(next_mode: String, overrides: Dictionary) -> bool:
 	if (automatic and not switch_test) or busy or (is_instance_valid(rope) and rope.held >= 0): return false
+	if not _pending_restart.is_empty() or theater.visible: return false
+	var start := layout if not layout.is_empty() else failed_start
+	if OS.get_environment("KNOT_HANDOFF").is_empty() or start.is_empty(): return false
+	get_viewport().gui_release_focus()
+	var seed_text := seed_edit.text.strip_edges()
+	var notes := PackedStringArray()
+	if editor.text != JSON.stringify(start.pd):
+		notes.append("Your unimported diagram edits will be discarded.")
+	if not _valid_seed(seed_text):
+		notes.append("Your invalid seed entry will be discarded.")
+		seed_text = ""
+	var controls := {"seed":seed_text,"steps":int(steps.value),"maximum":int(maximum.value),"family":family.selected}
+	# Don't close a healthy recording until the user agrees to discard edits.
+	if not notes.is_empty() or not recorder.last_error.is_empty():
+		_ask_restart(next_mode,overrides,controls,notes)
+		return true
+	return _finish_restart(next_mode,overrides,controls,false)
+
+func _ask_restart(next_mode: String, overrides: Dictionary, controls: Dictionary, notes: PackedStringArray) -> void:
+	if not restart_prompt:
+		restart_prompt = ConfirmationDialog.new()
+		restart_prompt.process_mode = Node.PROCESS_MODE_ALWAYS
+		restart_prompt.title = "Restart the diagram?"
+		restart_prompt.ok_button_text = "Discard and restart"
+		restart_prompt.cancel_button_text = "Keep editing"
+		restart_prompt.confirmed.connect(_confirm_restart)
+		restart_prompt.canceled.connect(_cancel_restart)
+		add_child(restart_prompt)
+	var failed: bool = not recorder.last_error.is_empty()
+	if failed:
+		notes.append("The current recording was not saved. Restarting will leave it unsaved.")
+	_pending_restart = {"mode":next_mode,"overrides":overrides,"controls":controls,
+		"failed":failed,"paused":get_tree().paused}
+	get_tree().paused = true
+	restart_prompt.dialog_text = "\n".join(notes) + "\n\nStart again from the original diagram in %s?" % next_mode.capitalize()
+	restart_prompt.popup_centered()
+	restart_prompt.get_cancel_button().grab_focus()
+
+func _cancel_restart() -> void:
+	if _pending_restart.is_empty(): return
+	restart_prompt.hide()
+	get_tree().paused = _pending_restart.paused
+	_pending_restart = {}
+
+func _confirm_restart() -> void:
+	if _pending_restart.is_empty(): return
+	var request := _pending_restart
+	_cancel_restart()
+	if not _finish_restart(request.mode,request.overrides,request.controls,request.failed) and physics_panel.visible:
+		physics_panel._message("Could not restart. Check the local folder and available space.",true)
+
+func _finish_restart(next_mode: String, overrides: Dictionary, controls: Dictionary, discard_failed: bool) -> bool:
+	if not discard_failed and not recorder.finish("mode"):
+		_ask_restart(next_mode,overrides,controls,PackedStringArray())
+		return true
 	var path := OS.get_environment("KNOT_HANDOFF")
 	var start := layout if not layout.is_empty() else failed_start
-	if path.is_empty() or start.is_empty() or not recorder.finish("mode"): return false
 	var output := FileAccess.open(path,FileAccess.WRITE)
 	if output == null:
 		refresh("Could not save the diagram for the new session.")
 		return false
-	var info := {"physics_overrides":overrides}
+	var info := {"physics_overrides":overrides,"walk_controls":controls}
 	for key in ["pd","source_pd","next_id","row_ids","walk","seed","attempt","moves","certificate"]:
 		info[key] = start[key]
 	output.store_string(JSON.stringify(info,"",true,true))
@@ -184,6 +245,7 @@ func restart_as(next_mode: String, overrides: Dictionary) -> bool:
 		refresh("Could not save the diagram for the new session.")
 		return false
 	busy = true
+	if physics_panel.visible: physics_panel.hide_panel()
 	refresh("Restarting with the same starting diagram…")
 	get_tree().quit(71 if next_mode == "gameplay" else 72)
 	return true
@@ -320,12 +382,15 @@ func ui() -> void:
 
 func record_status() -> void:
 	if save_button == null: return
-	save_button.disabled = busy or recorder.writer == null
 	if not recorder.last_error.is_empty():
-		save_button.text = "REC off"
-		save_button.tooltip_text = recorder.last_error
-		message.text = "Recording stopped. " + recorder.last_error
-	elif recorder.writer != null:
+		save_button.disabled = busy or not is_instance_valid(rope)
+		save_button.text = "Retry REC"
+		save_button.tooltip_text = "Start a new recording after fixing storage. The failed clip cannot be recovered."
+		message.text = "Clip not saved. " + recorder.last_error
+		return
+	save_button.disabled = busy or recorder.writer == null
+	save_button.tooltip_text = "Finish this recording. Recording resumes on the next input."
+	if recorder.writer != null:
 		var seconds := int(recorder.writer.frame_count / 60.0)
 		save_button.text = "Save %02d:%02d" % [int(seconds/60.0),seconds%60]
 	else:
@@ -333,6 +398,10 @@ func record_status() -> void:
 
 func save_clip() -> void:
 	if busy or not is_instance_valid(rope) or rope.held >= 0: return
+	if not recorder.last_error.is_empty():
+		if recorder.retry_recording():
+			refresh("New recording started. The earlier clip was not saved.")
+		return
 	if recorder.finish("save"):
 		refresh("Saved locally. The next move starts a new clip.")
 
@@ -344,13 +413,15 @@ func open_library(key := "") -> void:
 	theater.show_library(key)
 
 func after_library() -> void:
-	recorder.last_error = ""
 	refresh("Live board restored. Move the rope to record.")
+
+func _valid_seed(raw: String) -> bool:
+	return raw.is_empty() or (raw.length() <= 10 and raw.is_valid_int() and raw.to_int() >= 0 and raw.to_int() <= 4294967295)
 
 func new_diagram() -> void:
 	var raw := seed_edit.text.strip_edges()
 	var value := seed_rng.randi() if raw.is_empty() else raw.to_int()
-	if not raw.is_empty() and (not raw.is_valid_int() or raw.length() > 10 or value < 0 or value > 4294967295):
+	if not _valid_seed(raw):
 		refresh("Use an integer seed from 0 through 4294967295.")
 		return
 	var spec := {"steps":int(steps.value), "max_crossings":int(maximum.value)}
@@ -432,7 +503,7 @@ func generate(action: String, value := 0, settings := {}) -> void:
 			if spec.has(k): spec[k] = int(spec[k])
 		f.store_string(JSON.stringify({"pd":layout.pd,"walk":spec,"row_ids":layout.row_ids,
 			"next_id":layout.next_id},"",true,true))
-	else:
+	elif action == "import":
 		f.store_string(editor.text)
 	f.close()
 	var worker := ProjectSettings.globalize_path("res://router/worker.py")
