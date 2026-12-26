@@ -1,4 +1,9 @@
-# Unknot Research Sandbox · v1.0.0
+# Unknot Research Sandbox
+
+**Development branch.** For the original study build, use
+[v1.0.0](https://github.com/kakushin772/unknot-research-sandbox/releases/tag/v1.0.0).
+For work on this branch, record the exact Git commit and keep trials
+separate by runtime. See [compatibility checks](ACCEPTANCE.md#compatibility-checks).
 
 Import a planar diagram (PD), drag a closed rope and swap a crossing.
 Use a seed to generate another diagram of the same knot with Spherogram.
@@ -64,11 +69,14 @@ integrations or user recordings are included. You can run it without the game.
 Use **To Research** or **To Gameplay** to switch presets. Switching
 finishes the recording and restarts the same starting diagram in a new
 process. The PD, row IDs, seed and walk certificate carry over. Any
-manual moves and Swaps reset.
+manual moves and Swaps reset. Seed, Steps, Max and move family stay
+as entered for the next walk. If there are unimported PD edits, an invalid
+seed or a recording error, the game asks before restarting. Choose
+**Keep editing** to stay on the current board.
 
 In **Advanced Physics**, edit the rope, solver, drag, Swap or safety
 settings. Choose **Apply & restart** to run the edited configuration.
-**Reset preset** immediately restores the current mode's defaults.
+**Reset preset** restores the current mode's defaults.
 **Esc** discards the draft. **Save JSON** and **Load JSON** use
 `physics_configs/`. See [units and bounds](PARAMETERS.md).
 
@@ -133,8 +141,8 @@ are marked **Custom**. Gameplay also records the order and exact timing of
 release updates, which can occur several times between physics ticks.
 
 Use `--inspect ID` to check `legacy_version` for older clips. R5, R6 and
-R7 clips can be viewed and exported. An input rerun requires the matching
-runtime. The [R5 source](https://github.com/kakushin772/unknot-research-sandbox/tree/470c24fd3f7b87135ac7ad92310a70c1b6518aa5)
+R7 clips can be viewed and exported. Use their original runtime for
+input reruns. The [R5 source](https://github.com/kakushin772/unknot-research-sandbox/tree/470c24fd3f7b87135ac7ad92310a70c1b6518aa5)
 remains available for R5 runs. Each checkout has its own recording folder.
 
 A clip includes the diagram, inputs and rope motion. It does not
@@ -144,6 +152,8 @@ capture the desktop, microphone or camera. No model or network is involved.
   load, retry, opening **Recordings**, normal exit or 30 seconds of idle
   time also closes it. After a manual save, idle cutoff or return to play,
   the next pointer action starts a separate continuation.
+- If a save fails, fix the storage problem and choose **Retry REC** to
+  start a new clip. The failed part cannot be recovered by retrying.
 - Open **Recordings** to pause the live board. Select a timestamped
   **Player** or **Agent** entry. Double-click to play. Drag the timeline
   to inspect any recorded physics tick. **Back to game** restores the
@@ -168,8 +178,10 @@ capture the desktop, microphone or camera. No model or network is involved.
 
 Use [gameplay.json](gameplay.json) for Gameplay or
 [example.json](example.json) for Research. Both request the same actions.
-Set `physics_mode` explicitly in your JSON. The launcher uses Gameplay if
-the field is missing. The walk examples explicitly use Research.
+Set `physics_mode` explicitly in your JSON. If omitted, an explicit
+`--mode research` or `--mode gameplay` before `--run` selects the mode.
+With neither, the default is Gameplay. A conflicting flag and JSON field
+stop the run before it writes a trace. The walk examples use Research.
 
 ```powershell
 & '.\Play Free Mode Sandbox.cmd' --run walk.json
@@ -178,11 +190,11 @@ the field is missing. The walk examples explicitly use Research.
 ```
 
 Every `--run` also writes permanent clip IDs to the trace. To inspect the
-first clip from this example, use the following commands in PowerShell.
+last clip from this example, use the following commands in PowerShell.
 
 ```powershell
 $game = '.\Play Free Mode Sandbox.cmd'
-$clip = (Get-Content -Raw .godot\run.json | ConvertFrom-Json).recording_ids[0]
+$clip = (Get-Content -Raw .godot\run.json | ConvertFrom-Json).recording_ids[-1]
 & $game --recordings
 & $game --inspect $clip
 & $game --watch $clip
@@ -192,11 +204,15 @@ $clip = (Get-Content -Raw .godot\run.json | ConvertFrom-Json).recording_ids[0]
 
 Close the viewer window before continuing. `--watch` reads the saved frames.
 `--resimulate` executes the inputs in a fresh solver and compares **all**
-physics samples. It requires the matching runtime and a complete clip
-from the settled starting PD. It writes a new local recording. An agent
-rerun also replaces the current scratch trace. Export and viewing remain
-available for continuation clips. A trace created with an earlier version
-of the sandbox needs the matching source revision to rerun.
+physics samples. For an automatically split session, pass the **last**
+ID and keep every volume back to the settled starting PD. Manual saves
+and idle stops break input continuity. View or export those clips
+individually. Reruns write fresh recordings and agent reruns replace the
+scratch trace. Copy traces you need before running again.
+
+This branch also accepts original v1.0.0 traces and complete recordings
+for a checked rerun with matching dependencies. Other revisions require
+their own runtime. See [validation and limits](METHOD.md#validation-and-export).
 
 [walk.json](walk.json) performs a 32-step certified walk, then requests a
 Swap, drag and wait. [example.json](example.json) skips the walk and

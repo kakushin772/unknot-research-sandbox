@@ -61,7 +61,7 @@ def prepare():
 
 
 def launch_options(argv):
-    """Only a free session, benchmark or recording test uses the selected preset."""
+    """Resolve session defaults. Saved traces and recordings keep their own physics."""
     import profiles
     selected = None
     if argv[:1] == ["--mode"]:
@@ -97,6 +97,17 @@ def main():
     changes = external["physics_overrides"] if external else {}
     mode = argv[0] if argv else ""
     expected = None
+    if mode == "--run" and len(argv) == 2:
+        # Resolve the mode before validating backend-specific physics overrides.
+        data = protocol.read_json(Path(argv[1]).resolve(), 65536)
+        if raw[:1] == ["--mode"] and isinstance(data, dict):
+            if data.get("physics_mode", physics_mode) != physics_mode:
+                raise ValueError("--mode conflicts with physics_mode in the experiment. "
+                                 "Use one mode or provide matching values.")
+            data = {**data, "physics_mode": physics_mode}
+        config = protocol.configuration(data)
+        if external:
+            config = protocol.configuration({**config, **external})
     if mode in ("--recordings", "--inspect", "--export", "--watch", "--resimulate"):
         import recording
         if len(argv) != (1 if mode == "--recordings" else 2):
@@ -116,14 +127,13 @@ def main():
         if not meta["legacy"]:
             changes = profiles.overrides(meta["physics_profile"])
         if mode == "--resimulate":
-            recording.verify(key)
             if meta["legacy"]:
                 raise ValueError(f"{meta.get('legacy_version', 'R5')} recording. Use --watch or --export with this version.")
-            if not meta["initial"] or meta["end_reason"] == "segment":
-                raise ValueError("Continuation or split clip. Use --watch for exact state playback.")
-            if meta["runtime"] != protocol.runtime():
+            expected = recording.replay_chain(key)
+            key = expected[0]
+            meta = recording.metadata(key)
+            if not protocol.runtime_matches(meta["runtime"], protocol.runtime()):
                 raise ValueError("Recording source or dependencies differ. Use --watch instead.")
-            expected = key
             if meta["source"] == "agent":
                 mode = "--run"
     experiment = mode in ("--run", "--verify", "--replay")
@@ -141,13 +151,15 @@ def main():
     private.mkdir(exist_ok=True)
     env = dict(os.environ, APPDATA=str(private), LOCALAPPDATA=str(private),
                PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
-    for name in ("PYTHONPATH", "FREE_MODE_CONFIG", "KNOT_CHECK_FILE"):
+    for name in ("PYTHONPATH", "FREE_MODE_CONFIG", "KNOT_CHECK_FILE", "KNOT_TAPE_CHAIN"):
         env.pop(name, None)
     info = protocol.runtime()
     env["KNOT_RUNTIME"] = json.dumps(info, separators=(",", ":"))
     env["KNOT_PAIRED"] = "1" if paired else "0"
     env["KNOT_ARCHIVE"] = "1" if mode == "--run" else "0"
     env["KNOT_TAPE"] = key if mode in ("--watch", "--resimulate") else ""
+    if mode == "--resimulate":
+        env["KNOT_TAPE_CHAIN"] = ",".join(expected)
     args = [godot, "--path", str(ROOT), "--audio-driver", "Dummy",
             "--log-file", str(cache / "session.log")]
     if mode in ("--check", "--run", "--verify", "--walk-check", "--stress", "--resimulate"):
@@ -159,17 +171,13 @@ def main():
         original = None
         if expected:
             config = protocol.configuration(json.loads(meta["config_json"]))
-        elif mode == "--run":
-            config = protocol.configuration(protocol.read_json(path, 65536))
-            if external:
-                config = protocol.configuration({**config, **external})
-        else:
+        elif mode != "--run":
             original = protocol.read_json(path, 16 * 1024**2)
             protocol.audit(original)
             config = original["config"]
         physics_mode = config["physics_mode"]
         changes = config.get("physics_overrides", {})
-        if original and info != original["runtime"]:
+        if original and not protocol.runtime_matches(original["runtime"], info):
             raise ValueError("Source or dependencies differ from trace.")
         encoded = json.dumps(config, separators=(",", ":")).encode()
         if len(encoded) > 22000:
@@ -234,10 +242,13 @@ def main():
             print("ARCHIVED", *trace["recording_ids"])
     if expected:
         if experiment:
-            actual, = trace["recording_ids"]
+            actual = trace["recording_ids"]
         else:
-            actual, = (line.split()[1] for line in log.splitlines() if line.startswith("RESIMULATED "))
-        print("FULL_FRAME_REPLAY", expected, actual, "max_position_error=%.8f" % recording.compare(expected, actual))
+            actual, = (line.split()[1:] for line in log.splitlines() if line.startswith("RESIMULATED "))
+        error = recording.compare_chain(expected, actual)
+        if len(expected) > 1:
+            print("REPLAY_VOLUMES", len(expected))
+        print("FULL_FRAME_REPLAY", expected[-1], actual[-1], "max_position_error=%.8f" % error)
     return 0
 
 

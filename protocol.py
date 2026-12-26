@@ -1,6 +1,6 @@
 """Bound and compare local research runs. Only the game executes actions."""
 from hashlib import sha256
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from math import dist, isfinite
 from pathlib import Path
 import json
@@ -13,6 +13,22 @@ from router.walk_spec import LIMIT, advance, options
 ROOT = Path(__file__).resolve().parent
 SCHEMA = "free-mode/1"
 POSITION_LIMIT = 0.02
+V100_SOURCE = "ff05450353e6a2aa7591b10de6d06916fdc228cd07473584c841fc8f2ec109f2"
+
+# Ordered as in the v1.0.0 checkout. Name every new runtime input here.
+# Extra files in a researcher's checkout must not change the simulation ID.
+RUNTIME_FILES = (
+    "board.gd", "board.tscn", "boot_profile.py", "check.gd", "config_store.py",
+    "cord.gdshader", "dual_review.py", "experiment.gd", "gameplay_motion.gd",
+    "gameplay_rope.gd", "inspect_motion.py", "mode_check.gd", "observer.py",
+    "physics_panel.gd", "physics_schema.json", "profiles.json", "profiles.py",
+    "project.godot", "projection.gd", "protocol.py", "record_check.gd", "recorder.gd",
+    "recording.py", "release_check.gd", "release_oracle.gd", "requirements.txt", "review.py",
+    "review_custom.py", "review_recordings.py", "rope.gd", "router/certificate.py",
+    "router/geometry.py", "router/layout.py", "router/moves.py", "router/survey.py",
+    "router/walk.py", "router/walk_spec.py", "router/worker.py", "start.py", "sweep.gd",
+    "tape.gd", "theater.gd", "walk_check.gd",
+)
 
 
 def require(condition, detail):
@@ -76,23 +92,40 @@ def configuration(data):
     return cfg
 
 
-def runtime():
+def source_sha256(root=ROOT):
+    """Hash the explicit runtime files, preserving the original byte framing."""
     digest = sha256()
-    for path in sorted([*ROOT.glob("*.gd"), ROOT / "board.tscn", ROOT / "project.godot",
-                        ROOT / "cord.gdshader", ROOT / "requirements.txt", profiles.FILE,
-                        profiles.SCHEMA_FILE, *ROOT.glob("*.py"),
-                        *ROOT.glob("router/*.py")]):
-        if path.name.startswith("test_"):
-            continue
-        digest.update(path.relative_to(ROOT).as_posix().encode() + b"\0")
-        digest.update(path.read_bytes().replace(b"\r\n", b"\n") + b"\0")
+    for name in RUNTIME_FILES:
+        digest.update(name.encode("utf-8") + b"\0")
+        digest.update((root / name).read_bytes().replace(b"\r\n", b"\n") + b"\0")
+    return digest.hexdigest()
+
+
+def runtime():
     packages = {}
     for pin in (ROOT / "requirements.txt").read_text().splitlines():
         name, expected = pin.split("==")
         require(version(name) == expected, f"Install {pin} before running an experiment.")
         packages[name] = expected
     return {"python": platform.python_version(), "packages": packages, "jolt": "0.13.0-stable",
-            "source_sha256": digest.hexdigest()}
+            "source_sha256": source_sha256(ROOT)}
+
+
+def runtime_matches(recorded, current):
+    """Admit identical runtimes or one pinned forward replay. Still verify the rerun."""
+    if type(recorded) is not dict or type(current) is not dict:
+        return False
+    if recorded == current:
+        return True
+    if recorded.get("source_sha256") != V100_SOURCE or recorded != dict(current, source_sha256=V100_SOURCE):
+        return False
+    # The release pin must be outside its own digest. Recompute the live
+    # runtime so a stale or caller-supplied candidate cannot grant compatibility.
+    try:
+        pin = read_json(ROOT / "runtime_compat.json", 256)
+        return pin == {"v1.0.1": current.get("source_sha256")} and current == runtime()
+    except (OSError, PackageNotFoundError, ValueError, RecursionError):
+        return False
 
 
 def audit_walk(trace):
@@ -149,7 +182,8 @@ def compare(a, b):
     """Replay from inputs. No saved transform is injected into the game."""
     audit(a)
     audit(b)
-    for field in ("config", "runtime", "engine", "physics_profile", "physics", "hz", "source_pd", "pd", "anchors", "moves"):
+    require(runtime_matches(a.get("runtime"), b.get("runtime")), "Different runtime.")
+    for field in ("config", "engine", "physics_profile", "physics", "hz", "source_pd", "pd", "anchors", "moves"):
         require(a[field] == b[field], f"Different {field}.")
     for field in ("certificate", "row_ids", "next_id", "attempt"):
         require(a.get(field) == b.get(field), f"Different {field}.")

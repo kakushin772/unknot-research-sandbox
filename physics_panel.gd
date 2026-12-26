@@ -61,6 +61,7 @@ func hide_panel() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if board.restart_prompt and board.restart_prompt.visible: return
 	if visible and event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
 		get_viewport().set_input_as_handled()
 		hide_panel()
@@ -377,8 +378,10 @@ func load_config(file_name: String = "") -> bool:
 
 func reset_preset() -> bool:
 	if not visible: return false
-	_fill(_defaults)
-	return apply()
+	# Keep draft edits intact if the restart is cancelled.
+	if board.apply_parameters({}): return true
+	_message("Could not reset the preset. Check the diagram and local recording folder.",true)
+	return false
 
 
 func apply() -> bool:

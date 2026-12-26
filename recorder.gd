@@ -29,9 +29,17 @@ func setup(owner, mode: String) -> void:
 func problem(detail: String) -> void:
 	if writer != null: writer.close()
 	writer = null
+	pending = ""
 	last_error = detail
 	printerr("RECORDING ERROR ",detail)
 	board.record_status()
+
+# A failed stream cannot be sealed again. Only an explicit retry starts
+# a new continuation, so opening the library cannot hide a lost clip.
+func retry_recording() -> bool:
+	if not enabled or source != "player" or writer != null or last_error.is_empty(): return false
+	last_error = ""
+	return begin(false)
 
 func begin(initial: bool, request = null) -> bool:
 	if not enabled: return true

@@ -1,4 +1,89 @@
-# v1.0.0 acceptance report
+# Unknot Research Sandbox acceptance
+
+## Compatibility checks
+
+26 December 2026 JST · development branch · Windows x64 · Godot 4.3
+Mono 77dcf97d8 · Jolt 0.13.0-stable · Python 3.12.14.
+
+Baseline [v1.0.0](https://github.com/kakushin772/unknot-research-sandbox/releases/tag/v1.0.0)
+is commit `1644015446f4aa514f38697f18340f694b127e33`.
+Candidate runtime SHA-256
+`a006dcf22a78d5dce5abe1fb61844e3e37cb5ee1b9c4d9e672d9a9b65de247b3`.
+All inputs and recordings were synthetic. Each game check used
+`Play Free Mode Sandbox.cmd`. The solver scripts, physics presets, profile
+schema, engine settings and experiment driver match the baseline.
+
+| Test | Evidence on this machine |
+| --- | --- |
+| Offline checks | 86 unit tests and 23 independent motion inspector checks passed. |
+| Existing experiments | Both v1.0.0 traces from `gameplay.json` and `example.json` verified with maximum center error 0.00000000. |
+| Existing recordings | Two Agent clips from those runs and four Player clips from the old `--drag-check` at 3, 5, 10 and 13 crossings reproduced every sample with maximum center error 0.00000000. |
+| Window close | Two synthetic prefixes from a v1.0.0 recording ended during a drag and a Swap. Both the old launcher and the candidate reproduced them with zero measured error. No final outcome was added. |
+| Live release | At 3, 5, 10 and 13 crossings the release oracle checked 362 updates over six releases, including re-grab. Maximum deviation was zero. All four clips reproduced with zero measured center error. |
+| Experiment options | Both opposing flag/file combinations failed without replacing the previous trace. Matching pairs ran. An unlabelled config selected Gameplay by default and Research when requested. |
+| Mode changes | Seven sessions retained the seeded walk, row IDs and valid walk controls. Tests covered failed saves, a persistent warning after leaving the library, starting a new recording, cancelling a restart, discarding unimported PD edits, applying a custom profile and resetting it. |
+| Free play | Both windowed suites passed, with 20 consecutive diagram switches per mode through 64 crossings. Two injected discontinuities per preset confirmed the expected difference. Research rolled back exactly. Default Gameplay did not rewind the drag. |
+| Recording tools | Both viewer suites passed, including scrubbing, export and duplicate export. Each checked 15 recordings and seven full reruns with zero measured center error. |
+| Default 192 MiB cut | 64 crossings, 1,166 bodies, 12,000 ticks. Each Agent trial produced 11,420 and 582 frames including the repeated boundary. Gameplay on the candidate and Research on the preceding development build (`5db81111…8274a` runtime) both reran with zero maximum error. Only `recording.py` changed in the runtime after that Research run, to support interrupted player actions. The final comparator also rechecked both Research streams with zero measured error. |
+| Forced cuts in isolated copies | With a 100 KiB frame threshold, Player clips at 3, 5, 10 and 13 crossings replayed across 5, 7, 10 and 17 volumes. With a 32 KiB threshold the two Agent examples replayed across 3 and 6 volumes. Maximum center error was zero. |
+
+### Reproduce the compatibility checks
+
+Use separate test checkouts with the same launcher dependencies. Run the
+[offline and game checks](#reproduce) in the candidate. In the clean
+v1.0.0 checkout run each of `--run gameplay.json`, `--run example.json`
+and `--drag-check`. Keep each scratch trace before the next experiment.
+Copy only the synthetic clip directories named by `ARCHIVED` and
+`PULL_CLIP` into the candidate's ignored `recordings/` directory. Run
+`--verify` on both original traces and `--resimulate` on the six IDs.
+For a negative check use `--mode research --run gameplay.json` and
+expect an error before the game boots.
+
+For a long trial repeat the following with a clean test checkout.
+It writes two sets of local volumes and can take several minutes.
+For the strict preset use `physics_mode='research'` in a separate copy.
+Keep ample space beyond the launcher's 1 GiB floor.
+
+```powershell
+$game = '.\Play Free Mode Sandbox.cmd'
+$py = '.\.venv\Scripts\python.exe'
+New-Item -ItemType Directory -Path .godot -Force | Out-Null
+& $py -B -c "import json; open('.godot/long.json','x').write(json.dumps(dict(protocol='free-mode/1', example=64, physics_mode='gameplay', seed=22, actions=[dict(op='wait',ticks=300)]*40)))"
+if ($LASTEXITCODE) { throw 'Could not create a new test file' }
+& $game --run .godot\long.json
+if ($LASTEXITCODE) { throw 'Long run failed' }
+$ids = (Get-Content -Raw .godot\run.json | ConvertFrom-Json).recording_ids
+if ($ids.Count -lt 2) { throw 'Expected an automatic cut' }
+& $game --resimulate $ids[-1]
+```
+
+For forced Player cuts use a disposable copy only. Change
+`VOLUME_BYTES` in `recorder.gd` to `100 * 1024` **before** generating and
+replaying its clips. Run `--drag-check` and use the last ID for each
+diagram. This changes the runtime fingerprint. Never mix those clips
+with the primary trial. For short Agent runs use another copy with
+`32 * 1024` and run the two example experiments followed by
+`--resimulate` on each final ID. The 87-frame Gameplay example fits
+in a single volume at 100 KiB.
+
+### Scope
+
+Save failures were injected in the game test. No disk was filled.
+The two interrupted gestures were generated by truncating synthetic
+records at complete samples and sealing test metadata. No real user
+session or OS crash was involved. A fresh recording cannot recover
+unwritten data. A manual save or idle stop followed by new input is
+a separate continuation and can be watched or exported individually.
+Full reruns require all linked volumes, matching dependencies and a
+compatible runtime. See [limits](METHOD.md#validation-and-export).
+The long tests use waits to exercise automatic cuts. They do not measure
+interactive performance at 64 crossings. These checks do not establish
+identical results on other hardware.
+The following historical results belong to the tagged release.
+
+---
+
+## v1.0.0 acceptance report
 
 25 December 2026 JST · Windows x64 · Godot 4.3 Mono 77dcf97d8 · Jolt
 0.13.0-stable · Python 3.12.14. All scenes, inputs and

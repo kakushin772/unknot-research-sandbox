@@ -44,6 +44,11 @@ func replay_input(item: Dictionary) -> bool:
 
 func resimulate(owner, key: String) -> void:
 	board = owner
+	var chain := OS.get_environment("KNOT_TAPE_CHAIN")
+	var keys := (chain if not chain.is_empty() else key).split(",")
+	if keys.is_empty() or keys.size() > 128 or keys[0] != key:
+		die("Invalid player volume list.")
+		return
 	var tape = Tape.new()
 	if not tape.open(key):
 		die(tape.error)
@@ -59,25 +64,41 @@ func resimulate(owner, key: String) -> void:
 	if not board.last_load_ok:
 		die(board.message.text)
 		return
-	var cursor := 0
-	for f in tape.frame_count:
-		while cursor < tape.events.size() and int(tape.events[cursor].frame) == f:
-			var item: Dictionary = tape.events[cursor]
-			if item.kind == "input" and not replay_input(item):
-				die("Unexpected player input.")
+	# A cut recaptures the last accepted pose immediately at frame zero.
+	# Process both boundary event lists in order without another physics tick.
+	# Keep this board and its recorder alive, including any held/pending action.
+	for part in keys.size():
+		if part > 0:
+			if not tape.open(keys[part]):
+				die(tape.error)
 				return
-			if item.kind == "release_delta":
-				var encoded: String = item.get("dt64","")
-				var bytes := encoded.hex_decode()
-				if bytes.size() != 8 or not board.apply_release_delta(bytes.decode_double(0)):
-					die("Unexpected release clock sample.")
+			if tape.meta.get("previous") != keys[part-1] or tape.meta.initial or tape.meta.source != "player":
+				die("Unexpected player volume. Use --watch on an individual clip.")
+				return
+		var cursor := 0
+		for f in tape.frame_count:
+			while cursor < tape.events.size() and int(tape.events[cursor].frame) == f:
+				var item: Dictionary = tape.events[cursor]
+				if item.kind == "input" and not replay_input(item):
+					die("Unexpected player input.")
 					return
-			cursor += 1
-		if f+1 < tape.frame_count: await board.get_tree().process_frame
-	if not board.recorder.finish("resimulation") or board.recorder.saved.size() != 1:
+				if item.kind == "release_delta":
+					var encoded: String = item.get("dt64","")
+					var bytes := encoded.hex_decode()
+					if bytes.size() != 8 or not board.apply_release_delta(bytes.decode_double(0)):
+						die("Unexpected release clock sample.")
+						return
+				cursor += 1
+			if f+1 < tape.frame_count: await board.get_tree().process_frame
+		var more := part+1 < keys.size()
+		if (cursor != tape.events.size() or more != (tape.meta.get("end_reason") == "segment")
+				or board.recorder.saved.size() != part + int(more)):
+			die("Replay volume boundaries differ. Use --watch for the original samples.")
+			return
+	if not board.recorder.finish("resimulation") or board.recorder.saved.size() != keys.size():
 		die("Could not finalize the rerun.")
 		return
-	print("RESIMULATED ",board.recorder.saved[0])
+	print("RESIMULATED ", " ".join(PackedStringArray(board.recorder.saved)))
 	board.get_tree().quit(0)
 
 func remember() -> void:
